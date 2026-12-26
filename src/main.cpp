@@ -8,6 +8,7 @@
 #include <commdlg.h>
 #include <objbase.h>
 #include <richedit.h>
+#include <gdiplus.h>
 #include <map>
 #include <string>
 #include <memory>
@@ -21,6 +22,7 @@
 #endif
 
 #include "ssh_engine.h"
+#include "ui_output_queue.h"
 #include "vnc_proxy.h"
 #include "vnc_viewer.h"
 #include "commands.h"
@@ -38,24 +40,84 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "msimg32.lib")
+#pragma comment(lib, "gdiplus.lib")
 
-// ==================== Color Theme (dark, accent blue) ====================
-const COLORREF CLR_BG         = RGB(15, 18, 26);        // window background
-const COLORREF CLR_CARD       = RGB(26, 30, 41);        // section card surface
-const COLORREF CLR_CARD_LINE  = RGB(43, 49, 64);        // card border
-const COLORREF CLR_PRIMARY    = RGB(64, 132, 250);      // accent blue
-const COLORREF CLR_PRIMARY_HV = RGB(88, 150, 255);      // accent hover
-const COLORREF CLR_PRIMARY_PR = RGB(44, 104, 205);      // accent pressed
-const COLORREF CLR_PRIMARY_TX = RGB(112, 162, 255);     // accent text on dark
-const COLORREF CLR_SUCCESS    = RGB(52, 199, 123);
-const COLORREF CLR_DANGER     = RGB(255, 99, 88);
-const COLORREF CLR_WARN       = RGB(235, 195, 110);
-const COLORREF CLR_TEXT       = RGB(226, 230, 238);
-const COLORREF CLR_TEXT2      = RGB(148, 156, 172);
-const COLORREF CLR_INPUT_BG   = RGB(17, 21, 30);
-const COLORREF CLR_BTN_BG     = RGB(39, 45, 59);
-const COLORREF CLR_BTN_HOVER  = RGB(52, 60, 78);
-const COLORREF CLR_BTN_PRESS  = RGB(29, 34, 46);
+// ==================== DPI awareness + UI Scale ====================
+// The whole interface is laid out on the original 720x540 grid and uniformly
+// enlarged by 1.2x in logical pixels. On high-DPI displays the process is made
+// DPI-aware and every dimension is additionally multiplied by the system DPI
+// factor (e.g. 2.0 at 200%), so Windows never bitmap-stretches the window —
+// that stretching is what made text and rounded corners blurry.
+static ULONG_PTR g_gdiplusToken = 0;
+static double DetectUiScale() {
+    typedef BOOL (WINAPI *SetProcessDpiAwarenessContextFn)(HANDLE);
+    bool aware = false;
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32) {
+        auto setCtx = (SetProcessDpiAwarenessContextFn)GetProcAddress(
+            user32, "SetProcessDpiAwarenessContext");
+        if (setCtx) aware = setCtx((HANDLE)(LONG_PTR)-2) != 0;  // SYSTEM_AWARE
+    }
+    if (!aware) SetProcessDPIAware();
+    HDC hdc = GetDC(nullptr);
+    int dpi = hdc ? GetDeviceCaps(hdc, LOGPIXELSX) : 96;
+    if (hdc) ReleaseDC(nullptr, hdc);
+    if (dpi < 96) dpi = 96;
+    Gdiplus::GdiplusStartupInput gsi;
+    Gdiplus::GdiplusStartup(&g_gdiplusToken, &gsi, nullptr);
+    return 1.2 * (double)dpi / 96.0;
+}
+static const double UI_SCALE = DetectUiScale();
+static int UI(int v) { return (int)(v * UI_SCALE + 0.5); }
+
+// ==================== Color Theme (deep pine + soft jade, calm Morandi tones) ====================
+const COLORREF CLR_BG           = RGB(242, 245, 244);   // misty sage-gray page canvas
+const COLORREF CLR_CARD         = RGB(255, 255, 255);
+const COLORREF CLR_CARD_LINE    = RGB(219, 226, 224);
+const COLORREF CLR_PRIMARY      = RGB(15, 138, 128);    // jade teal, primary actions
+const COLORREF CLR_PRIMARY_HV   = RGB(20, 163, 150);    // lighter on hover
+const COLORREF CLR_PRIMARY_PR   = RGB(11, 110, 102);    // deeper on press
+const COLORREF CLR_PRIMARY_TX   = RGB(13, 122, 112);
+const COLORREF CLR_SUCCESS      = RGB(22, 122, 87);
+const COLORREF CLR_DANGER       = RGB(181, 71, 90);
+const COLORREF CLR_WARN         = RGB(176, 100, 14);
+const COLORREF CLR_TEXT         = RGB(23, 34, 38);      // near-black pine ink
+const COLORREF CLR_TEXT2        = RGB(98, 116, 112);    // muted sage-gray captions
+const COLORREF CLR_INPUT_BG     = RGB(255, 255, 255);
+const COLORREF CLR_BTN_BG       = RGB(255, 255, 255);
+const COLORREF CLR_BTN_HOVER    = RGB(238, 244, 242);
+const COLORREF CLR_BTN_PRESS    = RGB(224, 235, 232);
+// Header gradient: deep pine -> muted teal
+const COLORREF CLR_HEADER       = RGB(14, 38, 42);
+const COLORREF CLR_HEADER_2     = RGB(25, 74, 72);
+const COLORREF CLR_HEADER_LINE  = RGB(45, 212, 191);
+const COLORREF CLR_LOGO_BG      = RGB(94, 234, 212);
+const COLORREF CLR_LOGO_LINE    = RGB(153, 246, 228);
+const COLORREF CLR_LOGO_TX      = RGB(11, 61, 58);
+const COLORREF CLR_HEADER_SUB   = RGB(153, 205, 199);
+const COLORREF CLR_PILL_BG      = RGB(22, 63, 61);
+const COLORREF CLR_PILL_LINE    = RGB(45, 142, 134);
+const COLORREF CLR_PILL_TX      = RGB(204, 251, 241);
+const COLORREF CLR_SHADOW       = RGB(215, 226, 223);
+const COLORREF CLR_TAB_IDLE     = RGB(238, 243, 242);
+const COLORREF CLR_TAB_EDGE     = RGB(223, 232, 229);
+const COLORREF CLR_FOCUS_RING   = RGB(15, 138, 128);
+const COLORREF CLR_SUCCESS_BG   = RGB(234, 249, 242);
+const COLORREF CLR_SUCCESS_LN   = RGB(167, 225, 199);
+const COLORREF CLR_SUCCESS_TX   = RGB(22, 122, 87);
+const COLORREF CLR_SUCCESS_HV_BG = RGB(217, 247, 234);
+const COLORREF CLR_SUCCESS_HV_LN = RGB(94, 201, 160);
+const COLORREF CLR_SUCCESS_PR_BG = RGB(190, 240, 218);
+const COLORREF CLR_SUCCESS_PR_TX = RGB(14, 96, 69);
+const COLORREF CLR_DANGER_BG    = RGB(255, 235, 239);
+const COLORREF CLR_DANGER_LN    = RGB(243, 209, 215);
+const COLORREF CLR_DANGER_TX    = RGB(179, 69, 88);
+const COLORREF CLR_DANGER_HV_LN = RGB(232, 154, 167);
+const COLORREF CLR_DANGER_PR_BG = RGB(251, 220, 225);
+const COLORREF CLR_DANGER_PR_TX = RGB(153, 55, 73);
+const COLORREF CLR_MUTED        = RGB(148, 168, 163);
+const COLORREF CLR_TRACK        = RGB(209, 224, 220);
 
 // ==================== Control IDs ====================
 #define IDC_EDIT_IP        2001
@@ -64,6 +126,7 @@ const COLORREF CLR_BTN_PRESS  = RGB(29, 34, 46);
 #define IDC_EDIT_DELAY     2004
 #define IDC_EDIT_LOOP_INT  2005
 #define IDC_CHK_LOOP       2006
+#define IDC_BTN_TARGET_ROWS 2007
 #define IDC_EDIT_COMMAND   2012
 #define IDC_BTN_EXECUTE    2013
 #define IDC_EDIT_OUTPUT    2014
@@ -99,8 +162,6 @@ const COLORREF CLR_BTN_PRESS  = RGB(29, 34, 46);
 #define PLUGIN_BTN_BASE 3000
 
 // ==================== Custom Messages ====================
-#define WM_UPDATE_OUTPUT   (WM_USER + 100)
-#define WM_UPDATE_PROGRESS (WM_USER + 101)
 #define WM_MCAST_REPLY     (WM_USER + 102)
 #define WM_MCAST_DONE      (WM_USER + 103)
 #define WM_SELFPROTECT     (WM_USER + 104)
@@ -111,16 +172,17 @@ const COLORREF CLR_BTN_PRESS  = RGB(29, 34, 46);
 #define IDM_PASTE     3103
 #define IDM_SELECTALL 3104
 
-// ==================== Output data struct ====================
-struct OutputData {
-    std::string text;
-};
+constexpr UINT_PTR UI_OUTPUT_TIMER = 1;
+constexpr UINT UI_OUTPUT_INTERVAL_MS = 33;
+static UiOutputQueue g_uiOutput;
+static bool g_closing = false;  // accessed only on the UI thread
 
 // ==================== Globals ====================
-static HFONT g_fontNormal, g_fontBold, g_fontMono, g_fontTitle, g_fontSmall;
+static HFONT g_fontNormal, g_fontBold, g_fontMono, g_fontSmall, g_fontTitle;
 static HBRUSH g_brBg, g_brCard, g_brInput, g_brBtn;
 static HWND g_hEditIP, g_hEditUser, g_hEditPassword, g_hEditDelay, g_hEditLoopInt;
 static HWND g_hChkLoop, g_hEditCommand, g_hEditOutput;
+static bool g_loopChecked = false;   // owner-drawn checkbox state
 static HWND g_hProgress, g_hBtnExecute;
 static HWND g_hEditScpLocal, g_hBtnScpBrowse, g_hEditScpRemote, g_hBtnScpPush, g_hBtnScpPull;
 static HWND g_hMainWnd = nullptr;
@@ -155,24 +217,34 @@ static std::string g_keyPath, g_pubPath, g_agentExePath;
 static McastController g_mcast;
 
 // 状态栏 + 高亮文本控件
-static HWND g_hStatusL, g_hStatusR;
+static HWND g_hStatusL;
 static std::string g_localIp = "0.0.0.0";
 static std::vector<HWND> g_accentStatics;   // section headers drawn in accent color
 static std::vector<HWND> g_statusStatics;   // status bar statics (bg = window bg)
 static std::map<HWND, bool> g_btnHover, g_btnPress;
 
 // ==================== Layout geometry ====================
-// Consistent grid + spacing used by WM_CREATE / WM_SIZE.
-constexpr int LAYOUT_MARGIN = 24;       // left/right margin from window edge
-constexpr int LAYOUT_INPUT_H = 30;      // single-line edit height
-constexpr int LAYOUT_SECTION_GAP = 18;  // vertical gap between sections
+// Consistent grid + spacing used by WM_CREATE / WM_SIZE, enlarged 1.2x via UI().
+static const int HEADER_H = UI(62);
+static const int LAYOUT_MARGIN = UI(16);
+static const int LAYOUT_INPUT_H = UI(28);
+static const int TARGET_ROW_H = UI(28);
+static const int TARGET_EXPANDED_H = UI(64);
+static const int TARGET_LABEL_W = UI(80);
+static const int TARGET_BUTTON_W = UI(92);
+static const int CTRL_LIST_H = UI(54);
+static const int MAIN_WIDTH = UI(720);
+static const int MAIN_HEIGHT = UI(540);
 
 // Vertical positions computed once in WM_CREATE, then reused by WM_SIZE to
 // re-flex horizontal widths on window resize.
 static int g_yIP = 0, g_yCmd = 0, g_yScpLocal = 0, g_yScpRemote = 0;
-static int g_yProg = 0, g_yOutput = 0;
+static HWND g_hOutputLabel, g_hTargetRows;
+static std::vector<HWND> g_connectionControls;
 static int g_yTab = 0;
-static int g_hIP = 90, g_hCmd = 64;
+static int g_hIP = TARGET_ROW_H;
+static const int g_hCmd = UI(52);
+static int g_tabHeights[] = {UI(208), UI(160), UI(160), UI(240)};
 
 // Forward declarations for tab helpers.
 static void SwitchTab(int idx);
@@ -275,6 +347,21 @@ static bool IsSuccessButton(int id) {
     return id == IDC_BTN_CTRL_UNLOCK;   // 一键解除用成功绿
 }
 
+static bool IsDangerButton(int id) {
+    switch (id) {
+    case IDC_BTN_CTRL_BSOD:
+    case IDC_BTN_CTRL_LOCK:
+    case IDC_BTN_CTRL_BANNER:
+    case IDC_BTN_CTRL_FSMSG:
+    case IDC_BTN_CTRL_MSGLOOP:
+    case IDC_BTN_CTRL_JIT:
+    case IDC_BTN_CTRL_FLIP:
+    case IDC_BTN_CTRL_SWAP:
+        return true;
+    }
+    return false;
+}
+
 // Track hover/pressed state for owner-drawn buttons.
 static LRESULT CALLBACK BtnSubclassProc(HWND hWnd, UINT msg, WPARAM wParam,
                                         LPARAM lParam, UINT_PTR uIdSubclass,
@@ -315,6 +402,189 @@ static void MakeHoverButton(HWND h) {
     if (h) SetWindowSubclass(h, BtnSubclassProc, 0, 0);
 }
 
+// ==================== Modern field chrome ====================
+// Anti-aliased rounded rectangle path (GDI+), corner radius = `radius`.
+static void AddRoundRectPath(Gdiplus::GraphicsPath& path, float left, float top,
+                             float right, float bottom, float radius) {
+    float w = right - left, h = bottom - top;
+    if (w <= 0.0f || h <= 0.0f) return;
+    float d = radius * 2.0f;
+    if (d > w) d = w;
+    if (d > h) d = h;
+    path.AddArc(left, top, d, d, 180.0f, 90.0f);
+    path.AddArc(right - d, top, d, d, 270.0f, 90.0f);
+    path.AddArc(right - d, bottom - d, d, d, 0.0f, 90.0f);
+    path.AddArc(left, bottom - d, d, d, 90.0f, 90.0f);
+    path.CloseFigure();
+}
+
+// Rounded rectangle filled with `fill` and outlined with `border`.
+// Drawn through GDI+ with anti-aliasing so corners are silky, never jagged.
+static void FillRoundRect(HDC hdc, const RECT& rc, int radius, COLORREF fill,
+                          COLORREF border, int borderWidth = 1) {
+    if (!hdc) return;
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    const float stroke = borderWidth > 0
+        ? (float)(borderWidth * (UI_SCALE / 1.2)) : 0.0f;
+    const float inset = stroke * 0.5f;
+    Gdiplus::GraphicsPath path;
+    AddRoundRectPath(path, (float)rc.left + inset, (float)rc.top + inset,
+                     (float)rc.right - inset, (float)rc.bottom - inset, (float)radius);
+    Gdiplus::SolidBrush brush(Gdiplus::Color(255, GetRValue(fill), GetGValue(fill), GetBValue(fill)));
+    g.FillPath(&brush, &path);
+    if (stroke > 0.0f) {
+        Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(border), GetGValue(border), GetBValue(border)), stroke);
+        g.DrawPath(&pen, &path);
+    }
+}
+
+// Stroke-only anti-aliased rounded outline (used on top of native controls).
+static void StrokeRoundRect(HDC hdc, const RECT& rc, int radius, COLORREF color, float stroke) {
+    if (!hdc) return;
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+    const float inset = stroke * 0.5f;
+    Gdiplus::GraphicsPath path;
+    AddRoundRectPath(path, (float)rc.left + inset, (float)rc.top + inset,
+                     (float)rc.right - inset, (float)rc.bottom - inset, (float)radius);
+    Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(color), GetGValue(color), GetBValue(color)), stroke);
+    g.DrawPath(&pen, &path);
+}
+
+// EDIT fields keep their native client-area painting (text, selection,
+// caret, IME) completely untouched. The rounded frame lives in the
+// non-client band instead, so native partial repaints can never erase it.
+static LRESULT CALLBACK FieldSubclassProc(HWND hWnd, UINT msg, WPARAM wParam,
+                                          LPARAM lParam, UINT_PTR uIdSubclass,
+                                          DWORD_PTR) {
+    switch (msg) {
+    case WM_SETFOCUS:
+    case WM_KILLFOCUS:
+        // Focus change only switches the frame color (non-client band).
+        RedrawWindow(hWnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
+        break;
+    case WM_NCCALCSIZE: {
+        // Reserve a transparent margin around the native edit client for the
+        // rounded frame. All fields sit on white cards, matching CLR_INPUT_BG.
+        const int m = UI(4);
+        if (wParam) {
+            auto* nc = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+            InflateRect(&nc->rgrc[0], -m, -m);
+        } else if (lParam) {
+            InflateRect(reinterpret_cast<RECT*>(lParam), -m, -m);
+        }
+        return 0;
+    }
+    case WM_NCPAINT: {
+        HDC hdc = GetWindowDC(hWnd);
+        if (hdc) {
+            RECT rc;
+            GetWindowRect(hWnd, &rc);
+            const int w = rc.right - rc.left, h = rc.bottom - rc.top;
+            RECT full = { 0, 0, w, h };
+            // Fill the non-client band (and rounded-outside corners) with the
+            // same white as the card background.
+            HBRUSH bg = CreateSolidBrush(CLR_INPUT_BG);
+            FillRect(hdc, &full, bg);
+            DeleteObject(bg);
+            const bool focused = (GetFocus() == hWnd);
+            const float dpiMul = (float)(UI_SCALE / 1.2);
+            StrokeRoundRect(hdc, full, UI(7),
+                            focused ? CLR_FOCUS_RING : CLR_CARD_LINE,
+                            (focused ? 3.0f : 2.0f) * dpiMul);
+            ReleaseDC(hWnd, hdc);
+        }
+        return 0;
+    }
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hWnd, FieldSubclassProc, uIdSubclass);
+        break;
+    }
+    return DefSubclassProc(hWnd, msg, wParam, lParam);
+}
+
+static void SetupField(HWND h, HFONT font, int hMargin = UI(10)) {
+    if (!h) return;
+    SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
+    SendMessageW(h, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                 MAKELPARAM(hMargin, hMargin));
+    SetWindowSubclass(h, FieldSubclassProc, 0, 0);
+    // Borderless EDIT controls get no WM_NCCALCSIZE on their own; force a frame
+    // recalculation so the non-client band (where our rounded frame lives) is
+    // actually carved out of the native edit window.
+    SetWindowPos(h, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+// ==================== Main window chrome painting ====================
+// Deep-navy gradient header (logo tile + product title + subtitle + version
+// pill) and the rounded white connection card underneath it.
+static void PaintMainChrome(HWND hwnd, HDC hdc) {
+    RECT cr;
+    GetClientRect(hwnd, &cr);
+    const int width = cr.right - cr.left;
+
+    TRIVERTEX v[2];
+    v[0].x = 0; v[0].y = 0;
+    v[0].Red = (COLOR16)(GetRValue(CLR_HEADER) * 257);
+    v[0].Green = (COLOR16)(GetGValue(CLR_HEADER) * 257);
+    v[0].Blue = (COLOR16)(GetBValue(CLR_HEADER) * 257);
+    v[0].Alpha = 0;
+    v[1].x = width; v[1].y = HEADER_H;
+    v[1].Red = (COLOR16)(GetRValue(CLR_HEADER_2) * 257);
+    v[1].Green = (COLOR16)(GetGValue(CLR_HEADER_2) * 257);
+    v[1].Blue = (COLOR16)(GetBValue(CLR_HEADER_2) * 257);
+    v[1].Alpha = 0;
+    GRADIENT_RECT gr = { 0, 1 };
+    GradientFill(hdc, v, 2, &gr, 1, GRADIENT_FILL_RECT_H);
+
+    // Bright accent hairline along the bottom of the header.
+    RECT hair = { 0, HEADER_H - UI(1), width, HEADER_H };
+    HBRUSH hb = CreateSolidBrush(CLR_HEADER_LINE);
+    FillRect(hdc, &hair, hb);
+    DeleteObject(hb);
+
+    // Product title + subtitle (no SK logo tile; title starts at the left margin)
+    SetBkMode(hdc, TRANSPARENT);
+    const int tx = LAYOUT_MARGIN;
+    HFONT oldFont = (HFONT)SelectObject(hdc, g_fontTitle);
+    RECT titleRc = { tx, UI(11), width - UI(150), UI(11) + UI(34) };
+    SetTextColor(hdc, RGB(255, 255, 255));
+    DrawTextW(hdc, L"SeewoKiller-pro", -1, &titleRc,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(hdc, oldFont);
+
+    RECT subRc = { tx, UI(44), width - UI(150), UI(44) + UI(18) };
+    oldFont = (HFONT)SelectObject(hdc, g_fontSmall);
+    SetTextColor(hdc, CLR_HEADER_SUB);
+    DrawTextW(hdc, L"设备管控中心  ·  批量命令 / 文件传输 / Agent 分发 / 实时管控", -1, &subRc,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(hdc, oldFont);
+
+    // Version pill on the right
+    const int pw = UI(52), ph = UI(23);
+    RECT pill = { width - LAYOUT_MARGIN - pw, (HEADER_H - ph) / 2,
+                  width - LAYOUT_MARGIN, (HEADER_H - ph) / 2 + ph };
+    FillRoundRect(hdc, pill, ph / 2, CLR_PILL_BG, CLR_PILL_LINE, 2);
+    SetTextColor(hdc, CLR_PILL_TX);
+    oldFont = (HFONT)SelectObject(hdc, g_fontBold);
+    DrawTextW(hdc, L"v4", -1, &pill, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(hdc, oldFont);
+
+    // Rounded white card behind the target-host + connection fields.
+    if (g_yTab > 0) {
+        RECT card = { LAYOUT_MARGIN - UI(8), HEADER_H + UI(8),
+                      width - LAYOUT_MARGIN + UI(8), g_yTab - UI(9) };
+        RECT shadow = card;
+        OffsetRect(&shadow, 0, UI(2));
+        FillRoundRect(hdc, shadow, UI(12), CLR_SHADOW, CLR_SHADOW, 1);
+        FillRoundRect(hdc, card, UI(12), CLR_CARD, CLR_CARD_LINE, 2);
+    }
+}
+
 // Output area: forward right-click to the parent so the context menu works.
 static LRESULT CALLBACK OutputSubclassProc(HWND hWnd, UINT msg, WPARAM wParam,
                                            LPARAM lParam, UINT_PTR uIdSubclass,
@@ -323,7 +593,18 @@ static LRESULT CALLBACK OutputSubclassProc(HWND hWnd, UINT msg, WPARAM wParam,
         SendMessageW(g_hMainWnd, WM_CONTEXTMENU, wParam, lParam);
         return 0;
     }
-    return DefSubclassProc(hWnd, msg, wParam, lParam);
+    LRESULT r = DefSubclassProc(hWnd, msg, wParam, lParam);
+    if (msg == WM_PAINT) {
+        HDC hdc = GetDC(hWnd);
+        if (hdc) {
+            RECT rc;
+            GetClientRect(hWnd, &rc);
+            StrokeRoundRect(hdc, rc, UI(8), CLR_CARD_LINE,
+                            2.0f * (float)(UI_SCALE / 1.2));
+            ReleaseDC(hWnd, hdc);
+        }
+    }
+    return r;
 }
 
 // ==================== Tab helpers ====================
@@ -368,37 +649,90 @@ static void SwitchTab(int idx) {
     ShowControls(g_ctrlTabControls, idx == 3 ? SW_SHOW : SW_HIDE);
 }
 
+// Fully custom-painted tab strip: rounded pill tabs on the white page card.
+// Native tab painting is bypassed so no classic separators or etched frame remain.
+// The four pills share the full strip width equally.
+static bool TabPillRect(HWND hWnd, int idx, RECT* out) {
+    const int n = TabCtrl_GetItemCount(hWnd);
+    if (n <= 0 || idx < 0 || idx >= n || !out) return false;
+    RECT rcClient;
+    GetClientRect(hWnd, &rcClient);
+    const int padX = UI(3);
+    const int gap = UI(3);
+    const int top = UI(3);
+    const int height = UI(28) - 2 * UI(3);
+    const int total = rcClient.right - 2 * padX;
+    const int w = (total - (n - 1) * gap) / n;
+    out->left = padX + idx * (w + gap);
+    out->right = out->left + w;
+    out->top = top;
+    out->bottom = top + height;
+    return true;
+}
+
+static void DrawTabSurface(HWND hWnd, HDC hdc) {
+    RECT rcClient;
+    GetClientRect(hWnd, &rcClient);
+    FillRect(hdc, &rcClient, g_brCard);
+    const int n = TabCtrl_GetItemCount(hWnd);
+    const int sel = TabCtrl_GetCurSel(hWnd);
+    HFONT oldFont = (HFONT)SelectObject(hdc, g_fontBold);
+    SetBkMode(hdc, TRANSPARENT);
+    for (int i = 0; i < n; ++i) {
+        RECT ri{};
+        if (!TabPillRect(hWnd, i, &ri)) continue;
+        const bool active = (i == sel);
+        FillRoundRect(hdc, ri, UI(10),
+                      active ? CLR_PRIMARY : CLR_TAB_IDLE,
+                      active ? CLR_PRIMARY : CLR_TAB_EDGE, 2);
+        WCHAR text[128] = {0};
+        TCITEMW tci = { TCIF_TEXT };
+        tci.pszText = text;
+        tci.cchTextMax = 128;
+        SendMessageW(hWnd, TCM_GETITEMW, (WPARAM)i, (LPARAM)&tci);
+        SetTextColor(hdc, active ? RGB(255, 255, 255) : CLR_TEXT2);
+        DrawTextW(hdc, text, -1, &ri,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    SelectObject(hdc, oldFont);
+}
+
 static LRESULT CALLBACK TabSubclassProc(HWND hWnd, UINT msg, WPARAM wParam,
                                           LPARAM lParam, UINT_PTR uIdSubclass,
                                           DWORD_PTR) {
     switch (msg) {
     case WM_ERASEBKGND: {
-        HDC hdc = (HDC)wParam;
-        RECT rc;
-        GetClientRect(hWnd, &rc);
-        FillRect(hdc, &rc, g_brCard);
         return TRUE;
     }
     case WM_PAINT: {
-        LRESULT r = DefSubclassProc(hWnd, msg, wParam, lParam);
-        // Paint a dark frame around the content area to hide the default
-        // light tab-control border (only the border, controls are children
-        // and paint on top).
-        HDC hdc = GetDC(hWnd);
-        if (hdc) {
-            RECT rcContent;
-            TabCtrl_AdjustRect(hWnd, FALSE, &rcContent);
-            HPEN pen = CreatePen(PS_SOLID, 1, CLR_CARD_LINE);
-            HPEN oldPen = (HPEN)SelectObject(hdc, pen);
-            HBRUSH oldBrush = (HBRUSH)SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            Rectangle(hdc, rcContent.left, rcContent.top,
-                      rcContent.right, rcContent.bottom);
-            SelectObject(hdc, oldPen);
-            SelectObject(hdc, oldBrush);
-            DeleteObject(pen);
-            ReleaseDC(hWnd, hdc);
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hWnd, &ps);
+        DrawTabSurface(hWnd, hdc);
+        EndPaint(hWnd, &ps);
+        return 0;
+    }
+    case WM_PRINTCLIENT: {
+        DrawTabSurface(hWnd, (HDC)wParam);
+        return 0;
+    }
+    case WM_LBUTTONDOWN: {
+        const int x = GET_X_LPARAM(lParam);
+        const int n = TabCtrl_GetItemCount(hWnd);
+        int hit = -1;
+        for (int i = 0; i < n; ++i) {
+            RECT r{};
+            if (TabPillRect(hWnd, i, &r) && x >= r.left && x < r.right) {
+                hit = i;
+                break;
+            }
         }
-        return r;
+        if (hit >= 0 && hit != TabCtrl_GetCurSel(hWnd)) {
+            TabCtrl_SetCurSel(hWnd, hit);
+            InvalidateRect(hWnd, nullptr, TRUE);
+            NMHDR nmh = { hWnd, (UINT_PTR)GetDlgCtrlID(hWnd), (UINT)TCN_SELCHANGE };
+            SendMessageW(GetParent(hWnd), WM_NOTIFY, (WPARAM)nmh.idFrom, (LPARAM)&nmh);
+        }
+        return 0;
     }
     case WM_NCDESTROY:
         RemoveWindowSubclass(hWnd, TabSubclassProc, uIdSubclass);
@@ -408,10 +742,74 @@ static LRESULT CALLBACK TabSubclassProc(HWND hWnd, UINT msg, WPARAM wParam,
 }
 
 // ==================== Agent / misc helpers ====================
-static void AppendOutput(const std::string& text) {
-    if (!g_hMainWnd) return;
-    OutputData* pData = new OutputData{text};
-    SendMessageW(g_hMainWnd, WM_UPDATE_OUTPUT, 0, (LPARAM)pData);
+static void AppendOutput(std::string text) {
+    g_uiOutput.append(std::move(text));
+}
+
+static void ClearOutput() {
+    g_uiOutput.clear();
+    SetWindowTextW(g_hEditOutput, L"");
+    SendMessageW(g_hProgress, PBM_SETPOS, 0, 0);
+}
+
+static COLORREF OutputColor(const std::string& text) {
+    if (text.rfind("[+]", 0) == 0) return CLR_SUCCESS;
+    if (text.rfind("[-]", 0) == 0) return CLR_DANGER;
+    if (text.rfind("===", 0) == 0) return CLR_WARN;
+    if (text.rfind("[\u56de\u6267]", 0) == 0) return CLR_PRIMARY_TX;
+    return CLR_TEXT;
+}
+
+static void FlushOutputSlice() {
+    auto slice = g_uiOutput.take();
+    if (slice.progress) {
+        SendMessageW(g_hProgress, PBM_SETPOS, *slice.progress, 0);
+        if (*slice.progress >= 100 && !g_closing)
+            SetWindowTextW(g_hBtnExecute, L"\u5f00\u59cb\u6267\u884c");
+    }
+    if (slice.lines.empty()) return;
+
+    // Combine adjacent entries of the same color, without reordering any text.
+    std::vector<std::pair<COLORREF, std::wstring>> runs;
+    for (const auto& line : slice.lines) {
+        const COLORREF color = OutputColor(line);
+        if (runs.empty() || runs.back().first != color) runs.emplace_back(color, std::wstring{});
+        runs.back().second += ToDisplayWide(line);
+    }
+
+    const HWND edit = g_hEditOutput;
+    CHARRANGE selection{};
+    POINT scroll{};
+    SendMessageW(edit, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&selection));
+    SendMessageW(edit, EM_GETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&scroll));
+    SCROLLINFO si{};
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_PAGE | SIF_POS | SIF_RANGE;
+    const bool follow = selection.cpMin == selection.cpMax &&
+        (!GetScrollInfo(edit, SB_VERT, &si) || si.nPos >= si.nMax - static_cast<int>(si.nPage) + 1);
+
+    SendMessageW(edit, WM_SETREDRAW, FALSE, 0);
+    SendMessageW(edit, EM_SETREADONLY, FALSE, 0);
+    const LONG end = GetWindowTextLengthW(edit);
+    CHARRANGE appendAt{end, end};
+    SendMessageW(edit, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&appendAt));
+    CHARFORMATW cf{};
+    cf.cbSize = sizeof(cf);
+    cf.dwMask = CFM_COLOR;
+    for (const auto& [color, text] : runs) {
+        cf.crTextColor = color;
+        SendMessageW(edit, EM_SETCHARFORMAT, SCF_SELECTION, reinterpret_cast<LPARAM>(&cf));
+        SendMessageW(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(text.c_str()));
+    }
+    SendMessageW(edit, EM_SETREADONLY, TRUE, 0);
+    if (follow) {
+        SendMessageW(edit, EM_SCROLLCARET, 0, 0);
+    } else {
+        SendMessageW(edit, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&selection));
+        SendMessageW(edit, EM_SETSCROLLPOS, 0, reinterpret_cast<LPARAM>(&scroll));
+    }
+    SendMessageW(edit, WM_SETREDRAW, TRUE, 0);
+    RedrawWindow(edit, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME);
 }
 
 static std::string GetLocalIpForMulticast() {
@@ -452,16 +850,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_CREATE: {
         WriteLog("Window created");
 
-        // === Fonts ===
-        g_fontNormal = CreateFontW(16, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+        // === Fonts (all enlarged 1.2x together with the layout) ===
+        g_fontNormal = CreateFontW(UI(13), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-        g_fontBold = CreateFontW(16, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET,
+        g_fontBold = CreateFontW(UI(13), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-        g_fontMono = CreateFontW(14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+        g_fontMono = CreateFontW(UI(12), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Consolas");
-        g_fontTitle = CreateFontW(24, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET,
+        g_fontSmall = CreateFontW(UI(11), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-        g_fontSmall = CreateFontW(13, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET,
+        g_fontTitle = CreateFontW(UI(20), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
 
         // === Brushes ===
@@ -470,99 +868,89 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_brInput = CreateSolidBrush(CLR_INPUT_BG);
         g_brBtn = CreateSolidBrush(CLR_BTN_BG);
 
-        // === Title ===
-        HWND hTitle = CreateWindowW(L"STATIC", L"Seewo Killer",
-            WS_VISIBLE | WS_CHILD,
-            LAYOUT_MARGIN, 14, 400, 28, hwnd, nullptr, GetModuleHandle(nullptr), nullptr);
-        SendMessage(hTitle, WM_SETFONT, (WPARAM)g_fontTitle, TRUE);
-
-        HWND hBadge = CreateWindowW(L"STATIC", L"v4 \u00b7 Agent",
-            WS_VISIBLE | WS_CHILD,
-            LAYOUT_MARGIN + 215, 22, 160, 20, hwnd, nullptr, GetModuleHandle(nullptr), nullptr);
-        SendMessage(hBadge, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
-        g_accentStatics.push_back(hBadge);
-
         const int M = LAYOUT_MARGIN;
         RECT clientRc;
         GetClientRect(hwnd, &clientRc);
         const int W = clientRc.right - clientRc.left - 2 * M;  // usable width
 
-        int y = 52;  // below title
+        int y = HEADER_H + UI(12);
 
         g_cmdTabControls.clear();
         g_scpTabControls.clear();
 
-        // Section header: bold label in accent color.
-        auto sectionHeader = [&](const wchar_t* text) -> HWND {
-            HWND h = CreateWindowW(L"STATIC", text,
-                WS_VISIBLE | WS_CHILD, M, y, W, 24, hwnd, nullptr,
-                GetModuleHandle(nullptr), nullptr);
-            SendMessage(h, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
-            g_accentStatics.push_back(h);
-            y += 24 + 8;
-            return h;
-        };
-
         // === 目标主机 ===
-        sectionHeader(L"\u76ee\u6807\u4e3b\u673a");
+        HWND hTargetLabel = CreateWindowW(L"STATIC", L"\u76ee\u6807\u4e3b\u673a",
+            WS_VISIBLE | WS_CHILD, M, y + UI(4), TARGET_LABEL_W, UI(20), hwnd, nullptr,
+            GetModuleHandle(nullptr), nullptr);
+        SendMessage(hTargetLabel, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+        g_statusStatics.push_back(hTargetLabel);
         g_hEditIP = CreateWindowW(L"EDIT", L"172.16.20.6-12",
-            WS_VISIBLE | WS_CHILD | WS_BORDER | ES_MULTILINE | WS_VSCROLL | ES_AUTOVSCROLL,
-            M, y, W, g_hIP, hwnd, (HMENU)IDC_EDIT_IP, GetModuleHandle(nullptr), nullptr);
-        SendMessage(g_hEditIP, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
+            WS_VISIBLE | WS_CHILD | ES_MULTILINE | WS_VSCROLL | ES_AUTOVSCROLL | ES_WANTRETURN,
+            M + TARGET_LABEL_W, y, W - TARGET_LABEL_W - TARGET_BUTTON_W - UI(8), g_hIP,
+            hwnd, (HMENU)IDC_EDIT_IP, GetModuleHandle(nullptr), nullptr);
+        SetupField(g_hEditIP, g_fontMono);
+        g_hTargetRows = CreateWindowW(L"BUTTON", L"\u591a\u884c\u8f93\u5165",
+            WS_VISIBLE | WS_CHILD | BS_OWNERDRAW, M + W - TARGET_BUTTON_W, y,
+            TARGET_BUTTON_W, TARGET_ROW_H, hwnd, (HMENU)IDC_BTN_TARGET_ROWS,
+            GetModuleHandle(nullptr), nullptr);
+        MakeHoverButton(g_hTargetRows);
         g_yIP = y;
-        y += g_hIP + LAYOUT_SECTION_GAP;
+        y += g_hIP + UI(8);
 
         // === 连接配置 ===
-        sectionHeader(L"\u8fde\u63a5\u914d\u7f6e");
         {
             HWND hLbl;
             auto fieldLabel = [&](int col, const wchar_t* text) {
                 hLbl = CreateWindowW(L"STATIC", text, WS_VISIBLE | WS_CHILD,
-                    M + col, y, 120, 20, hwnd, nullptr, GetModuleHandle(nullptr), nullptr);
+                    M + UI(col), y, UI(120), UI(20), hwnd, nullptr, GetModuleHandle(nullptr), nullptr);
                 SendMessage(hLbl, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+                g_connectionControls.push_back(hLbl);
+                g_statusStatics.push_back(hLbl);
             };
             fieldLabel(0,   L"\u7528\u6237\u540d");
             fieldLabel(140, L"\u7ba1\u7406\u5458\u5bc6\u7801");
             fieldLabel(290, L"\u5ef6\u8fdf(\u79d2)");
             fieldLabel(400, L"\u5faa\u73af\u95f4\u9694(\u79d2)");
-            y += 24;
+            y += UI(20);
 
             g_hEditUser = CreateWindowW(L"EDIT", L"seewo",
-                WS_VISIBLE | WS_CHILD | WS_BORDER | ES_LEFT,
-                M + 0, y, 130, LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_USER,
+                WS_VISIBLE | WS_CHILD | ES_LEFT,
+                M + UI(0), y, UI(130), LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_USER,
                 GetModuleHandle(nullptr), nullptr);
-            SendMessage(g_hEditUser, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+            SetupField(g_hEditUser, g_fontNormal);
             g_hEditPassword = CreateWindowW(L"EDIT", L"",
-                WS_VISIBLE | WS_CHILD | WS_BORDER | ES_LEFT | ES_PASSWORD,
-                M + 140, y, 130, LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_PASSWORD,
+                WS_VISIBLE | WS_CHILD | ES_LEFT | ES_PASSWORD,
+                M + UI(140), y, UI(130), LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_PASSWORD,
                 GetModuleHandle(nullptr), nullptr);
-            SendMessage(g_hEditPassword, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+            SetupField(g_hEditPassword, g_fontNormal);
             g_hEditDelay = CreateWindowW(L"EDIT", L"0",
-                WS_VISIBLE | WS_CHILD | WS_BORDER | ES_LEFT | ES_NUMBER,
-                M + 290, y, 80, LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_DELAY,
+                WS_VISIBLE | WS_CHILD | ES_LEFT | ES_NUMBER,
+                M + UI(290), y, UI(80), LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_DELAY,
                 GetModuleHandle(nullptr), nullptr);
-            SendMessage(g_hEditDelay, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+            SetupField(g_hEditDelay, g_fontNormal);
             g_hEditLoopInt = CreateWindowW(L"EDIT", L"60",
-                WS_VISIBLE | WS_CHILD | WS_BORDER | ES_LEFT | ES_NUMBER,
-                M + 400, y, 90, LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_LOOP_INT,
+                WS_VISIBLE | WS_CHILD | ES_LEFT | ES_NUMBER,
+                M + UI(400), y, UI(90), LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_LOOP_INT,
                 GetModuleHandle(nullptr), nullptr);
-            SendMessage(g_hEditLoopInt, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+            SetupField(g_hEditLoopInt, g_fontNormal);
             g_hChkLoop = CreateWindowW(L"BUTTON", L"\u5faa\u73af\u6267\u884c",
-                WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX,
-                M + 520, y + 5, 110, 22, hwnd, (HMENU)IDC_CHK_LOOP,
+                WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
+                M + UI(520), y + UI(5), UI(110), UI(22), hwnd, (HMENU)IDC_CHK_LOOP,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(g_hChkLoop, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+            MakeHoverButton(g_hChkLoop);
+            g_connectionControls.insert(g_connectionControls.end(),
+                {g_hEditUser, g_hEditPassword, g_hEditDelay, g_hEditLoopInt, g_hChkLoop});
         }
-        y += LAYOUT_INPUT_H + LAYOUT_SECTION_GAP;
+        y += LAYOUT_INPUT_H + UI(12);
 
         // === Mode Tab Control ===
         g_yTab = y;
-        const int TAB_H = 270;  // enough for the larger "Command" tab content
         g_hTab = CreateWindowW(WC_TABCONTROLW, L"",
             WS_VISIBLE | WS_CHILD | TCS_OWNERDRAWFIXED | TCS_TABS,
-            M, y, W, TAB_H, hwnd, (HMENU)IDC_TAB_MAIN, GetModuleHandle(nullptr), nullptr);
+            M, y, W, g_tabHeights[0], hwnd, (HMENU)IDC_TAB_MAIN, GetModuleHandle(nullptr), nullptr);
         SendMessage(g_hTab, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
-        TabCtrl_SetItemSize(g_hTab, (W - 6) / 4, 28);
+        TabCtrl_SetItemSize(g_hTab, (W - UI(8)) / 4, UI(28));
         SetWindowSubclass(g_hTab, TabSubclassProc, 0, 0);
 
         // Use the explicit Unicode message to avoid ANSI/Unicode macro confusion.
@@ -589,21 +977,24 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         // === Command Tab Content ===
         {
             HWND hLbl = CreateWindowW(L"STATIC", L"\u5feb\u6377\u547d\u4ee4\uff08\u63d2\u4ef6\uff09",
-                WS_VISIBLE | WS_CHILD, cx, cy, contentW, 22, hwnd, nullptr,
+                WS_VISIBLE | WS_CHILD, cx, cy, contentW, UI(22), hwnd, nullptr,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(hLbl, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
             g_cmdTabControls.push_back(hLbl);
-            cy += 26;
+            cy += UI(24);
 
-            const int btnW = 100, btnH = 32, hGap = 10;
-            int buttonsPerRow = (std::max)(1, (contentW + hGap) / (btnW + hGap));
+            const int buttonsPerRow = 5;
+            const int hGap = UI(8);
+            const int btnW = (contentW - (buttonsPerRow - 1) * hGap) / buttonsPerRow;
+            const int btnH = UI(28);
             int x = cx;
             for (size_t i = 0; i < g_plugins.size(); ++i) {
                 if (i > 0 && i % (size_t)buttonsPerRow == 0) {
                     x = cx;
-                    cy += btnH + 8;
+                    cy += btnH + UI(8);
                 }
-                HWND hBtn = CreateWindowW(L"BUTTON", g_plugins[i].displayW().c_str(),
+                const std::wstring label = g_plugins[i].displayW();
+                HWND hBtn = CreateWindowW(L"BUTTON", label.c_str(),
                     WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
                     x, cy, btnW, btnH, hwnd, (HMENU)(PLUGIN_BTN_BASE + i),
                     GetModuleHandle(nullptr), nullptr);
@@ -611,28 +1002,29 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_cmdTabControls.push_back(hBtn);
                 x += btnW + hGap;
             }
-            cy += btnH + 16;
+            cy += g_plugins.empty() ? 0 : btnH + UI(8);
 
             hLbl = CreateWindowW(L"STATIC", L"\u81ea\u5b9a\u4e49\u547d\u4ee4",
-                WS_VISIBLE | WS_CHILD, cx, cy, contentW, 22, hwnd, nullptr,
+                WS_VISIBLE | WS_CHILD, cx, cy, contentW, UI(22), hwnd, nullptr,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(hLbl, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
             g_cmdTabControls.push_back(hLbl);
-            cy += 26;
+            cy += UI(24);
 
             g_hEditCommand = CreateWindowW(L"EDIT", L"whoami",
-                WS_VISIBLE | WS_CHILD | WS_BORDER | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL,
-                cx, cy, contentW - 118, g_hCmd, hwnd, (HMENU)IDC_EDIT_COMMAND,
+                WS_VISIBLE | WS_CHILD | ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL,
+                cx, cy, contentW - UI(118), g_hCmd, hwnd, (HMENU)IDC_EDIT_COMMAND,
                 GetModuleHandle(nullptr), nullptr);
-            SendMessage(g_hEditCommand, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
+            SetupField(g_hEditCommand, g_fontMono);
             g_cmdTabControls.push_back(g_hEditCommand);
             g_yCmd = cy;
             g_hBtnExecute = CreateWindowW(L"BUTTON", L"\u5f00\u59cb\u6267\u884c",
                 WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                cx + contentW - 110, cy, 110, g_hCmd, hwnd, (HMENU)IDC_BTN_EXECUTE,
+                cx + contentW - UI(110), cy, UI(110), g_hCmd, hwnd, (HMENU)IDC_BTN_EXECUTE,
                 GetModuleHandle(nullptr), nullptr);
             MakeHoverButton(g_hBtnExecute);
             g_cmdTabControls.push_back(g_hBtnExecute);
+            g_tabHeights[0] = cy + g_hCmd - g_yTab + UI(8);
         }
 
         // === SCP Tab Content (initially hidden) ===
@@ -640,81 +1032,82 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             HWND hLbl;
             // 本地路径 row
             hLbl = CreateWindowW(L"STATIC", L"\u672c\u5730\u8def\u5f84",
-                WS_VISIBLE | WS_CHILD, cx, contentY + 6, 120, 20,
+                WS_VISIBLE | WS_CHILD, cx, contentY + UI(6), UI(120), UI(20),
                 hwnd, nullptr, GetModuleHandle(nullptr), nullptr);
             SendMessage(hLbl, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
             g_scpTabControls.push_back(hLbl);
 
-            int scy = contentY + 26;
+            int scy = contentY + UI(26);
             g_hEditScpLocal = CreateWindowW(L"EDIT", L"",
-                WS_VISIBLE | WS_CHILD | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL,
-                cx, scy, contentW - 98, LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_SCP_LOCAL,
+                WS_VISIBLE | WS_CHILD | ES_LEFT | ES_AUTOHSCROLL,
+                cx, scy, contentW - UI(98), LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_SCP_LOCAL,
                 GetModuleHandle(nullptr), nullptr);
-            SendMessage(g_hEditScpLocal, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+            SetupField(g_hEditScpLocal, g_fontNormal);
             g_scpTabControls.push_back(g_hEditScpLocal);
             g_yScpLocal = scy;
             g_hBtnScpBrowse = CreateWindowW(L"BUTTON", L"\u6d4f\u89c8...",
                 WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                cx + contentW - 90, scy, 90, LAYOUT_INPUT_H, hwnd, (HMENU)IDC_BTN_SCP_BROWSE,
+                cx + contentW - UI(90), scy, UI(90), LAYOUT_INPUT_H, hwnd, (HMENU)IDC_BTN_SCP_BROWSE,
                 GetModuleHandle(nullptr), nullptr);
             MakeHoverButton(g_hBtnScpBrowse);
             g_scpTabControls.push_back(g_hBtnScpBrowse);
 
-            scy += LAYOUT_INPUT_H + 12;
+            scy += LAYOUT_INPUT_H + UI(12);
             hLbl = CreateWindowW(L"STATIC", L"\u8fdc\u7a0b\u8def\u5f84",
-                WS_VISIBLE | WS_CHILD, cx, scy, 120, 20, hwnd, nullptr,
+                WS_VISIBLE | WS_CHILD, cx, scy, UI(120), UI(20), hwnd, nullptr,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(hLbl, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
             g_scpTabControls.push_back(hLbl);
 
-            scy += 24;
+            scy += UI(24);
             g_hEditScpRemote = CreateWindowW(L"EDIT", L"C:/Users/seewo/Desktop/",
-                WS_VISIBLE | WS_CHILD | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL,
-                cx, scy, contentW - 310, LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_SCP_REMOTE,
+                WS_VISIBLE | WS_CHILD | ES_LEFT | ES_AUTOHSCROLL,
+                cx, scy, contentW - UI(310), LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_SCP_REMOTE,
                 GetModuleHandle(nullptr), nullptr);
-            SendMessage(g_hEditScpRemote, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
+            SetupField(g_hEditScpRemote, g_fontNormal);
             g_scpTabControls.push_back(g_hEditScpRemote);
             g_yScpRemote = scy;
             g_hBtnScpPush = CreateWindowW(L"BUTTON", L"\u4e0a\u4f20\u5230\u5168\u90e8",
                 WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                cx + contentW - 306, scy, 90, LAYOUT_INPUT_H, hwnd, (HMENU)IDC_BTN_SCP_PUSH,
+                cx + contentW - UI(306), scy, UI(90), LAYOUT_INPUT_H, hwnd, (HMENU)IDC_BTN_SCP_PUSH,
                 GetModuleHandle(nullptr), nullptr);
             MakeHoverButton(g_hBtnScpPush);
             g_scpTabControls.push_back(g_hBtnScpPush);
             g_hBtnScpPull = CreateWindowW(L"BUTTON", L"\u4ece\u9996\u53f0\u62c9\u53d6",
                 WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                cx + contentW - 206, scy, 90, LAYOUT_INPUT_H, hwnd, (HMENU)IDC_BTN_SCP_PULL,
+                cx + contentW - UI(206), scy, UI(90), LAYOUT_INPUT_H, hwnd, (HMENU)IDC_BTN_SCP_PULL,
                 GetModuleHandle(nullptr), nullptr);
             MakeHoverButton(g_hBtnScpPull);
             g_scpTabControls.push_back(g_hBtnScpPull);
             g_hBtnScpRun = CreateWindowW(L"BUTTON", L"\u4e0a\u4f20\u5e76\u8fd0\u884c",
                 WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                cx + contentW - 106, scy, 100, LAYOUT_INPUT_H, hwnd, (HMENU)IDC_BTN_SCP_RUN,
+                cx + contentW - UI(106), scy, UI(100), LAYOUT_INPUT_H, hwnd, (HMENU)IDC_BTN_SCP_RUN,
                 GetModuleHandle(nullptr), nullptr);
             MakeHoverButton(g_hBtnScpRun);
             g_scpTabControls.push_back(g_hBtnScpRun);
 
-            scy += LAYOUT_INPUT_H + 8;
+            scy += LAYOUT_INPUT_H + UI(8);
             hLbl = CreateWindowW(L"STATIC", L"\u62c9\u53d6\uff1a\u4efb\u610f\u4e00\u53f0\u6210\u529f\u5373\u505c\u6b62",
-                WS_VISIBLE | WS_CHILD, cx, scy, contentW, 18, hwnd, nullptr,
+                WS_VISIBLE | WS_CHILD, cx, scy, contentW, UI(18), hwnd, nullptr,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(hLbl, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
             g_scpTabControls.push_back(hLbl);
+            g_tabHeights[1] = scy + UI(26) - g_yTab;
         }
 
         // === Agent Tab Content (initially hidden) ===
         {
             g_yAgentRow = contentY;
-            int ay = contentY + 6;
+            int ay = contentY + UI(6);
             g_hBtnAgentDeploy = CreateWindowW(L"BUTTON", L"\u4e00\u952e\u90e8\u7f72\u5230\u5168\u90e8",
                 WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                cx, ay, 150, 34, hwnd, (HMENU)IDC_BTN_AGENT_DEPLOY,
+                cx, ay, UI(150), UI(34), hwnd, (HMENU)IDC_BTN_AGENT_DEPLOY,
                 GetModuleHandle(nullptr), nullptr);
             MakeHoverButton(g_hBtnAgentDeploy);
             g_agentTabControls.push_back(g_hBtnAgentDeploy);
 
             g_hLblAgentOnline = CreateWindowW(L"STATIC", L"\u5728\u7ebf: --",
-                WS_VISIBLE | WS_CHILD, cx + 170, ay + 8, 120, 20, hwnd, nullptr,
+                WS_VISIBLE | WS_CHILD, cx + UI(170), ay + UI(8), UI(120), UI(20), hwnd, nullptr,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(g_hLblAgentOnline, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
             g_accentStatics.push_back(g_hLblAgentOnline);
@@ -722,21 +1115,21 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
             g_hBtnAgentPing = CreateWindowW(L"BUTTON", L"\u5237\u65b0\u5728\u7ebf",
                 WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                cx + 300, ay, 100, 30, hwnd, (HMENU)IDC_BTN_AGENT_PING,
+                cx + UI(300), ay, UI(100), UI(30), hwnd, (HMENU)IDC_BTN_AGENT_PING,
                 GetModuleHandle(nullptr), nullptr);
             MakeHoverButton(g_hBtnAgentPing);
             g_agentTabControls.push_back(g_hBtnAgentPing);
 
-            ay = contentY + 50;
+            ay = contentY + UI(50);
             HWND hLbl = CreateWindowW(L"STATIC", L"\u52a8\u4f5c",
-                WS_VISIBLE | WS_CHILD, cx, ay + 6, 42, 20, hwnd, nullptr,
+                WS_VISIBLE | WS_CHILD, cx, ay + UI(6), UI(42), UI(20), hwnd, nullptr,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(hLbl, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
             g_agentTabControls.push_back(hLbl);
 
             g_hCmbAgentAction = CreateWindowW(L"COMBOBOX", nullptr,
                 WS_VISIBLE | WS_CHILD | CBS_DROPDOWNLIST | WS_VSCROLL,
-                cx + 46, ay, 150, 300, hwnd, (HMENU)IDC_CMB_AGENT_ACTION,
+                cx + UI(46), ay, UI(150), UI(300), hwnd, (HMENU)IDC_CMB_AGENT_ACTION,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(g_hCmbAgentAction, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
             {
@@ -762,46 +1155,48 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             g_agentTabControls.push_back(g_hCmbAgentAction);
 
             hLbl = CreateWindowW(L"STATIC", L"\u53c2\u6570",
-                WS_VISIBLE | WS_CHILD, cx + 206, ay + 6, 40, 20, hwnd, nullptr,
+                WS_VISIBLE | WS_CHILD, cx + UI(206), ay + UI(6), UI(40), UI(20), hwnd, nullptr,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(hLbl, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
             g_agentTabControls.push_back(hLbl);
 
             g_hEditAgentParam = CreateWindowW(L"EDIT", L"notepad.exe",
-                WS_VISIBLE | WS_CHILD | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL,
-                cx + 250, ay, contentW - 332, LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_AGENT_PARAM,
+                WS_VISIBLE | WS_CHILD | ES_LEFT | ES_AUTOHSCROLL,
+                cx + UI(250), ay, contentW - UI(332), LAYOUT_INPUT_H, hwnd, (HMENU)IDC_EDIT_AGENT_PARAM,
                 GetModuleHandle(nullptr), nullptr);
-            SendMessage(g_hEditAgentParam, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
+            SetupField(g_hEditAgentParam, g_fontMono);
             g_agentTabControls.push_back(g_hEditAgentParam);
 
             g_hBtnAgentSend = CreateWindowW(L"BUTTON", L"\u53d1\u9001",
                 WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                cx + contentW - 74, ay, 74, LAYOUT_INPUT_H, hwnd, (HMENU)IDC_BTN_AGENT_SEND,
+                cx + contentW - UI(74), ay, UI(74), LAYOUT_INPUT_H, hwnd, (HMENU)IDC_BTN_AGENT_SEND,
                 GetModuleHandle(nullptr), nullptr);
             MakeHoverButton(g_hBtnAgentSend);
             g_agentTabControls.push_back(g_hBtnAgentSend);
 
             hLbl = CreateWindowW(L"STATIC",
-                L"\u53c2\u6570: exec/exec_wait=\u547d\u4ee4, msg=\u6587\u5b57, open_url=\u7f51\u5740, killproc=\u8fdb\u7a0b\u540d(\u5206\u53f7\u5206\u9694), \u5176\u4f59\u7559\u7a7a; \u6240\u6709\u52a8\u4f5c\u4ec5\u5bf9\u4e0a\u65b9IP\u8303\u56f4\u5185\u7684\u4e3b\u673a\u751f\u6548, \u56de\u6267\u663e\u793a\u5728\u4e0b\u65b9\u8f93\u51fa\u533a",
-                WS_VISIBLE | WS_CHILD, cx, contentY + 92, contentW, 18, hwnd, nullptr,
+                L"\u53c2\u6570: exec/exec_wait=\u547d\u4ee4, msg=\u6587\u5b57, open_url=\u7f51\u5740, killproc=\u8fdb\u7a0b\u540d(\u5206\u53f7\u5206\u9694), \u5176\u4f59\u7559\u7a7a;\r\n"
+                L"\u6240\u6709\u52a8\u4f5c\u4ec5\u5bf9\u4e0a\u65b9IP\u8303\u56f4\u5185\u7684\u4e3b\u673a\u751f\u6548, \u56de\u6267\u663e\u793a\u5728\u4e0b\u65b9\u8f93\u51fa\u533a",
+                WS_VISIBLE | WS_CHILD, cx, contentY + UI(92), contentW, UI(42), hwnd, nullptr,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(hLbl, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
             g_agentTabControls.push_back(hLbl);
+            g_tabHeights[2] = contentY + UI(142) - g_yTab;
         }
 
         // === 管控 Tab Content (恐吓按钮阵列 + 机器台账, initially hidden) ===
         {
             HWND hLbl = CreateWindowW(L"STATIC", L"\u6587\u5b57",
-                WS_VISIBLE | WS_CHILD, cx, contentY + 8, 42, 20, hwnd, nullptr,
+                WS_VISIBLE | WS_CHILD, cx, contentY + UI(8), UI(42), UI(20), hwnd, nullptr,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(hLbl, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
             g_ctrlTabControls.push_back(hLbl);
 
             g_hEditCtrlText = CreateWindowW(L"EDIT", L"\u8bf7\u8ba4\u771f\u542c\u8bb2",
-                WS_VISIBLE | WS_CHILD | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL,
-                cx + 46, contentY, contentW - 46, LAYOUT_INPUT_H, hwnd,
+                WS_VISIBLE | WS_CHILD | ES_LEFT | ES_AUTOHSCROLL,
+                cx + UI(46), contentY, contentW - UI(46), LAYOUT_INPUT_H, hwnd,
                 (HMENU)IDC_EDIT_CTRL_TEXT, GetModuleHandle(nullptr), nullptr);
-            SendMessage(g_hEditCtrlText, WM_SETFONT, (WPARAM)g_fontMono, TRUE);
+            SetupField(g_hEditCtrlText, g_fontMono);
             g_ctrlTabControls.push_back(g_hEditCtrlText);
 
             const wchar_t* btns[] = {
@@ -813,19 +1208,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             const int ids[] = { IDC_BTN_CTRL_BSOD, IDC_BTN_CTRL_LOCK, IDC_BTN_CTRL_BANNER,
                                 IDC_BTN_CTRL_FSMSG, IDC_BTN_CTRL_MSGLOOP, IDC_BTN_CTRL_JIT,
                                 IDC_BTN_CTRL_FLIP, IDC_BTN_CTRL_SWAP, IDC_BTN_CTRL_UNLOCK };
-            int bw = (contentW - 4 * 8) / 5;
+            int bw = (contentW - 4 * UI(8)) / 5;
             for (int i = 0; i < 9; ++i) {
                 int row = i / 5, col = i % 5;
                 g_hBtnCtrl[i] = CreateWindowW(L"BUTTON", btns[i],
                     WS_VISIBLE | WS_CHILD | BS_OWNERDRAW,
-                    cx + col * (bw + 8), contentY + 40 + row * 38, bw, 32,
+                    cx + col * (bw + UI(8)), contentY + UI(36) + row * UI(34), bw, UI(30),
                     hwnd, (HMENU)(INT_PTR)ids[i], GetModuleHandle(nullptr), nullptr);
                 MakeHoverButton(g_hBtnCtrl[i]);
                 g_ctrlTabControls.push_back(g_hBtnCtrl[i]);
             }
 
             hLbl = CreateWindowW(L"STATIC", L"\u5728\u7ebf\u673a\u5668\u53f0\u8d26",
-                WS_VISIBLE | WS_CHILD, cx, contentY + 118, contentW, 18, hwnd, nullptr,
+                WS_VISIBLE | WS_CHILD, cx, contentY + UI(104), contentW, UI(18), hwnd, nullptr,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(hLbl, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
             g_accentStatics.push_back(hLbl);
@@ -834,8 +1229,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             // 台账：回执落表，未回执标离线
             g_hAgentList = CreateWindowExW(0, WC_LISTVIEWW, L"",
                 WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_NOSORTHEADER | LVS_SHOWSELALWAYS,
-                cx, contentY + 138, contentW, 104, hwnd,
+                cx, contentY + UI(124), contentW, CTRL_LIST_H, hwnd,
                 (HMENU)IDC_LIST_AGENT, GetModuleHandle(nullptr), nullptr);
+            SendMessageW(g_hAgentList, WM_SETFONT, (WPARAM)g_fontNormal, TRUE);
             SendMessageW(g_hAgentList, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
                          LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
             SendMessageW(g_hAgentList, LVM_SETBKCOLOR, 0, CLR_CARD);
@@ -845,52 +1241,40 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 LVCOLUMNW lc = {};
                 lc.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
                 const wchar_t* cols[] = { L"IP", L"\u4e3b\u673a\u540d", L"\u72b6\u6001" };
-                const int wds[] = { 130, 160, 90 };
+                const int wds[] = { UI(130), UI(160), UI(90) };
                 for (int i = 0; i < 3; ++i) {
                     lc.iSubItem = i; lc.pszText = (LPWSTR)cols[i]; lc.cx = wds[i];
                     SendMessageW(g_hAgentList, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&lc);
                 }
             }
             g_hAgentHeader = (HWND)SendMessageW(g_hAgentList, LVM_GETHEADER, 0, 0);
+            if (g_hAgentHeader) SendMessageW(g_hAgentHeader, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
             g_ctrlTabControls.push_back(g_hAgentList);
+            g_tabHeights[3] = contentY + UI(124) + CTRL_LIST_H + UI(8) - g_yTab;
         }
 
         // Show the active tab, hide the other.
         TabCtrl_SetCurSel(g_hTab, 0);
         SwitchTab(0);
 
-        // === Progress Bar ===
-        y += TAB_H + LAYOUT_SECTION_GAP;
+        // Output and footer follow the selected tab; WM_SIZE positions them.
         g_hProgress = CreateWindow(PROGRESS_CLASS, nullptr,
             WS_VISIBLE | WS_CHILD | PBS_SMOOTH,
-            M, y, W, 8, hwnd, (HMENU)IDC_PROGRESS, GetModuleHandle(nullptr), nullptr);
+            M, y, UI(120), UI(8), hwnd, (HMENU)IDC_PROGRESS, GetModuleHandle(nullptr), nullptr);
         SendMessage(g_hProgress, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
         SendMessage(g_hProgress, PBM_SETBARCOLOR, 0, CLR_PRIMARY);
-        SendMessage(g_hProgress, PBM_SETBKCOLOR, 0, CLR_INPUT_BG);
-        g_yProg = y;
-        y += 8 + 10;
-
+        SendMessage(g_hProgress, PBM_SETBKCOLOR, 0, CLR_TRACK);
         // === 执行输出 (RichEdit: colored per-line log) ===
-        {
-            HWND hLbl = CreateWindowW(L"STATIC", L"\u6267\u884c\u8f93\u51fa",
-                WS_VISIBLE | WS_CHILD, M, y, 120, 20, hwnd, nullptr, GetModuleHandle(nullptr), nullptr);
-            SendMessage(hLbl, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
-            g_accentStatics.push_back(hLbl);
-        }
-        y += 24;
-        g_yOutput = y;
+        g_hOutputLabel = CreateWindowW(L"STATIC", L"\u6267\u884c\u8f93\u51fa",
+            WS_VISIBLE | WS_CHILD, M, y, UI(120), UI(20), hwnd, nullptr, GetModuleHandle(nullptr), nullptr);
+        SendMessage(g_hOutputLabel, WM_SETFONT, (WPARAM)g_fontBold, TRUE);
+        g_statusStatics.push_back(g_hOutputLabel);
         LoadLibraryW(L"msftedit.dll");   // RICHEDIT50W provider
         g_hEditOutput = CreateWindowW(MSFTEDIT_CLASS, L"",
             WS_VISIBLE | WS_CHILD | ES_MULTILINE | WS_VSCROLL | ES_AUTOVSCROLL | ES_READONLY,
-            M, y, W, 180, hwnd, (HMENU)IDC_EDIT_OUTPUT, GetModuleHandle(nullptr), nullptr);
+            M, y, W, UI(180), hwnd, (HMENU)IDC_EDIT_OUTPUT, GetModuleHandle(nullptr), nullptr);
         // RichEdit ignores the window name at creation, set text explicitly.
-        SetWindowTextW(g_hEditOutput,
-            L"Seewo Killer v4\r\n\r\n"
-            L"\u4f7f\u7528\u8bf4\u660e\uff1a\r\n"
-            L"* \u9876\u90e8\uff1aIP\u8303\u56f4\u3001\u7528\u6237\u540d\u3001\u5bc6\u7801\u3001\u5ef6\u8fdf/\u5faa\u73af\u914d\u7f6e\r\n"
-            L"* \u547d\u4ee4\u6267\u884c Tab\uff1a\u70b9\u51fb\u63d2\u4ef6\u6309\u94ae\u586b\u5145\u547d\u4ee4\uff0c\u6216\u5728\u4e0b\u65b9\u8f93\u5165\u81ea\u5b9a\u4e49\u547d\u4ee4\r\n"
-            L"* \u6587\u4ef6\u4f20\u8f93 Tab\uff1aSCP \u4e0a\u4f20\u5230\u6240\u6709\u76ee\u6807\uff0c\u6216\u4ece\u9996\u53f0\u6210\u529f\u673a\u5668\u62c9\u53d6\r\n"
-            L"* Agent\u5206\u53d1 Tab\uff1a\u7ec4\u64ad\u4ec5\u5bf9IP\u8303\u56f4\u5185\u7684\u4e3b\u673a\u751f\u6548\r\n");
+        SetWindowTextW(g_hEditOutput, L"\u5c31\u7eea\u3002\r\n");
         SetWindowSubclass(g_hEditOutput, OutputSubclassProc, 0, 0);
         SendMessage(g_hEditOutput, EM_SETBKCOLOR, 0, CLR_INPUT_BG);
         SendMessage(g_hEditOutput, EM_EXLIMITTEXT, 0, 0x7FFFFFF0);
@@ -899,7 +1283,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             cf.cbSize = sizeof(cf);
             cf.dwMask = CFM_FACE | CFM_SIZE | CFM_COLOR | CFM_BOLD;
             cf.dwEffects = 0;
-            cf.yHeight = 210;                       // 10.5pt in twips
+            // RichEdit twips are absolute physical units (1/1440 inch), so this
+            // must NOT be multiplied by the DPI factor. Console output is set
+            // clearly smaller than the already-reduced main UI:
+            // 150 twips = 7.5pt (20px @ 192 DPI).
+            cf.yHeight = 150;
             cf.crTextColor = CLR_TEXT;
             wcscpy_s(cf.szFaceName, LF_FACESIZE, L"Consolas");
             cf.bPitchAndFamily = FIXED_PITCH | FF_MODERN;
@@ -909,45 +1297,39 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         // === Status bar ===
         {
             g_hStatusL = CreateWindowW(L"STATIC", L"",
-                WS_VISIBLE | WS_CHILD, M, 10, 420, 22, hwnd, (HMENU)IDC_STATUS_L,
+                WS_VISIBLE | WS_CHILD, M, 10, UI(420), UI(22), hwnd, (HMENU)IDC_STATUS_L,
                 GetModuleHandle(nullptr), nullptr);
             SendMessage(g_hStatusL, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
             g_statusStatics.push_back(g_hStatusL);
-            g_hStatusR = CreateWindowW(L"STATIC", L"Seewo Killer v4",
-                WS_VISIBLE | WS_CHILD | SS_RIGHT, 460, 10, 260, 22, hwnd, (HMENU)IDC_STATUS_R,
-                GetModuleHandle(nullptr), nullptr);
-            SendMessage(g_hStatusR, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
-            g_statusStatics.push_back(g_hStatusR);
-
             std::string st = "\u672c\u673a: " + g_localIp + "    \u5728\u7ebf: --";
             SetWindowTextW(g_hStatusL, ToDisplayWide(st).c_str());
         }
 
+        SendMessageW(hwnd, WM_SIZE, 0, 0);
+        if (!SetTimer(hwnd, UI_OUTPUT_TIMER, UI_OUTPUT_INTERVAL_MS, nullptr)) return -1;
+        return 0;
+    }
+
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        PaintMainChrome(hwnd, hdc);
+        EndPaint(hwnd, &ps);
         return 0;
     }
 
     case WM_DRAWITEM: {
         LPDRAWITEMSTRUCT pDraw = (LPDRAWITEMSTRUCT)lParam;
 
-        // Owner-drawn Tab Control: segmented style, active tab = accent.
+        // Owner-drawn Tab Control: rounded pill segments, active = royal blue.
         if (pDraw->CtlType == ODT_TAB) {
             int idx = (int)pDraw->itemID;
             bool active = (idx == (int)SendMessageW(pDraw->hwndItem, TCM_GETCURSEL, 0, 0));
-            COLORREF bg = active ? CLR_PRIMARY : CLR_CARD;
-            COLORREF border = active ? CLR_PRIMARY : CLR_CARD_LINE;
-
-            HBRUSH hBrush = CreateSolidBrush(bg);
-            FillRect(pDraw->hDC, &pDraw->rcItem, hBrush);
-            DeleteObject(hBrush);
-
-            HPEN hPen = CreatePen(PS_SOLID, 1, border);
-            HPEN hOldPen = (HPEN)SelectObject(pDraw->hDC, hPen);
-            HBRUSH hOldBrush = (HBRUSH)SelectObject(pDraw->hDC, GetStockObject(NULL_BRUSH));
-            Rectangle(pDraw->hDC, pDraw->rcItem.left, pDraw->rcItem.top,
-                      pDraw->rcItem.right, pDraw->rcItem.bottom);
-            SelectObject(pDraw->hDC, hOldPen);
-            SelectObject(pDraw->hDC, hOldBrush);
-            DeleteObject(hPen);
+            RECT rcItem = pDraw->rcItem;
+            InflateRect(&rcItem, -UI(2), -UI(3));
+            FillRoundRect(pDraw->hDC, rcItem, UI(10),
+                          active ? CLR_PRIMARY : CLR_TAB_IDLE,
+                          active ? CLR_PRIMARY : CLR_TAB_EDGE, 2);
 
             WCHAR text[128] = {0};
             TCITEMW tci = { TCIF_TEXT };
@@ -957,8 +1339,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             SetBkMode(pDraw->hDC, TRANSPARENT);
             SetTextColor(pDraw->hDC, active ? RGB(255, 255, 255) : CLR_TEXT2);
             HFONT hOldFont = (HFONT)SelectObject(pDraw->hDC, g_fontBold);
-            DrawTextW(pDraw->hDC, text, -1, &pDraw->rcItem,
-                      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(pDraw->hDC, text, -1, &rcItem,
+                      DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             SelectObject(pDraw->hDC, hOldFont);
             return TRUE;
         }
@@ -969,41 +1351,79 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         HWND hBtn = pDraw->hwndItem;
         bool hover = g_btnHover[hBtn];
         bool press = g_btnPress[hBtn];
+        bool disabled = (pDraw->itemState & ODS_DISABLED) != 0;
+
+        // Custom-drawn checkbox: rounded accent box + tick + label.
+        if (id == IDC_CHK_LOOP) {
+            RECT r = pDraw->rcItem;
+            HBRUSH hb = CreateSolidBrush(CLR_CARD);
+            FillRect(pDraw->hDC, &r, hb);
+            DeleteObject(hb);
+            const bool checked = g_loopChecked;
+            const int box = UI(18);
+            RECT br = { r.left, (r.top + r.bottom - box) / 2,
+                        r.left + box, (r.top + r.bottom - box) / 2 + box };
+            if (checked)
+                FillRoundRect(pDraw->hDC, br, UI(5), CLR_PRIMARY, CLR_PRIMARY, 2);
+            else
+                FillRoundRect(pDraw->hDC, br, UI(5), CLR_CARD,
+                              hover ? CLR_PRIMARY : CLR_MUTED, 2);
+            if (checked) {
+                HPEN pen = CreatePen(PS_SOLID, UI(2), RGB(255, 255, 255));
+                HPEN oldPen = (HPEN)SelectObject(pDraw->hDC, pen);
+                int x0 = br.left, y0 = br.top;
+                MoveToEx(pDraw->hDC, x0 + box * 22 / 100, y0 + box * 52 / 100, nullptr);
+                LineTo(pDraw->hDC, x0 + box * 42 / 100, y0 + box * 72 / 100);
+                LineTo(pDraw->hDC, x0 + box * 78 / 100, y0 + box * 30 / 100);
+                SelectObject(pDraw->hDC, oldPen);
+                DeleteObject(pen);
+            }
+            WCHAR ctext[100];
+            GetWindowTextW(hBtn, ctext, 100);
+            RECT tr = r;
+            tr.left = br.right + UI(9);
+            SetBkMode(pDraw->hDC, TRANSPARENT);
+            SetTextColor(pDraw->hDC, CLR_TEXT);
+            HFONT oldChkFont = (HFONT)SelectObject(pDraw->hDC, g_fontNormal);
+            DrawTextW(pDraw->hDC, ctext, -1, &tr,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            SelectObject(pDraw->hDC, oldChkFont);
+            return TRUE;
+        }
 
         COLORREF bgColor, borderColor, textColor;
-        if (IsAccentButton(id)) {
+        if (disabled) {
+            bgColor = CLR_TAB_IDLE;
+            borderColor = CLR_TAB_EDGE;
+            textColor = CLR_MUTED;
+        } else if (IsAccentButton(id)) {
             bgColor = press ? CLR_PRIMARY_PR : hover ? CLR_PRIMARY_HV : CLR_PRIMARY;
             borderColor = bgColor;
             textColor = RGB(255, 255, 255);
         } else if (IsSuccessButton(id)) {
-            bgColor = press ? RGB(38, 148, 92) : hover ? RGB(66, 212, 136) : CLR_SUCCESS;
-            borderColor = bgColor;
-            textColor = RGB(255, 255, 255);
+            bgColor = press ? CLR_SUCCESS_PR_BG : hover ? CLR_SUCCESS_HV_BG : CLR_SUCCESS_BG;
+            borderColor = hover ? CLR_SUCCESS_HV_LN : CLR_SUCCESS_LN;
+            textColor = CLR_SUCCESS_TX;
+        } else if (IsDangerButton(id)) {
+            bgColor = press ? CLR_DANGER_PR_BG : hover ? CLR_DANGER_BG : CLR_CARD;
+            borderColor = hover ? CLR_DANGER_HV_LN : CLR_DANGER_LN;
+            textColor = press ? CLR_DANGER_PR_TX : CLR_DANGER_TX;
         } else {
             bgColor = press ? CLR_BTN_PRESS : hover ? CLR_BTN_HOVER : CLR_BTN_BG;
-            borderColor = hover ? RGB(72, 80, 99) : CLR_CARD_LINE;
+            borderColor = hover ? CLR_MUTED : CLR_CARD_LINE;
             textColor = CLR_TEXT;
         }
 
-        HBRUSH hBrush = CreateSolidBrush(bgColor);
-        FillRect(pDraw->hDC, &pDraw->rcItem, hBrush);
-        DeleteObject(hBrush);
-
-        HPEN hPen = CreatePen(PS_SOLID, 1, borderColor);
-        HPEN hOldPen = (HPEN)SelectObject(pDraw->hDC, hPen);
-        HBRUSH hOldBrush = (HBRUSH)SelectObject(pDraw->hDC, GetStockObject(NULL_BRUSH));
-        RoundRect(pDraw->hDC, pDraw->rcItem.left, pDraw->rcItem.top,
-            pDraw->rcItem.right, pDraw->rcItem.bottom, 8, 8);
-        SelectObject(pDraw->hDC, hOldPen);
-        SelectObject(pDraw->hDC, hOldBrush);
-        DeleteObject(hPen);
+        RECT rcBtn = pDraw->rcItem;
+        FillRoundRect(pDraw->hDC, rcBtn, UI(8), bgColor, borderColor, 2);
 
         WCHAR text[100];
         GetWindowTextW(pDraw->hwndItem, text, 100);
         SetBkMode(pDraw->hDC, TRANSPARENT);
         SetTextColor(pDraw->hDC, textColor);
         HFONT hOldFont = (HFONT)SelectObject(pDraw->hDC, g_fontBold);
-        DrawTextW(pDraw->hDC, text, -1, &pDraw->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(pDraw->hDC, text, -1, &rcBtn,
+                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
         SelectObject(pDraw->hDC, hOldFont);
 
         return TRUE;
@@ -1026,6 +1446,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (nmhdr->idFrom == IDC_TAB_MAIN && nmhdr->code == TCN_SELCHANGE) {
             int idx = (int)TabCtrl_GetCurSel(nmhdr->hwndFrom);
             SwitchTab(idx);
+            SendMessageW(hwnd, WM_SIZE, 0, 0);
+            InvalidateRect(g_hTab, nullptr, TRUE);
             return 0;
         }
         return 0;
@@ -1037,37 +1459,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         GetClientRect(hwnd, &rc);
         FillRect(hdc, &rc, g_brBg);
 
-        // Section cards behind the controls (recomputed from live positions,
-        // so they follow resizes automatically).
-        if (g_hEditOutput && g_hTab) {
-            auto card = [&](RECT r) {
-                HBRUSH br = CreateSolidBrush(CLR_CARD);
-                HPEN pen = CreatePen(PS_SOLID, 1, CLR_CARD_LINE);
-                HGDIOBJ ob = SelectObject(hdc, br);
-                HGDIOBJ op = SelectObject(hdc, pen);
-                RoundRect(hdc, r.left, r.top, r.right, r.bottom, 12, 12);
-                SelectObject(hdc, ob);
-                SelectObject(hdc, op);
-                DeleteObject(br);
-                DeleteObject(pen);
-            };
-            auto childCardRect = [&](HWND h, int padT, int padB) {
-                RECT r;
-                GetWindowRect(h, &r);
-                MapWindowPoints(nullptr, hwnd, (POINT*)&r, 2);
-                r.left -= 12; r.right += 12; r.top -= padT; r.bottom += padB;
-                return r;
-            };
-            card(childCardRect(g_hEditIP, 34, 14));      // 目标主机
-            card(childCardRect(g_hEditUser, 34, 14));    // 连接配置
-            card(childCardRect(g_hTab, 8, 12));          // 功能 Tab 区
-
-            // progress + output merged into one card
-            RECT rp = childCardRect(g_hProgress, 6, 0);
-            RECT ro = childCardRect(g_hEditOutput, 34, 14);
-            if (ro.top > rp.top) ro.top = rp.top;
-            card(ro);
-        }
         return 1;
     }
 
@@ -1078,11 +1469,25 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         bool isAccent = false;
         for (HWND h : g_statusStatics) if (h == hCtl) { isStatus = true; break; }
         for (HWND h : g_accentStatics) if (h == hCtl) { isAccent = true; break; }
-        if (isStatus) {
+        if (hCtl == g_hStatusL) {
             SetTextColor(hdc, CLR_TEXT2);
             SetBkColor(hdc, CLR_BG);
             SetBkMode(hdc, TRANSPARENT);
             return (LRESULT)g_brBg;
+        }
+        if (hCtl == g_hOutputLabel) {
+            // Section caption sits directly on the page background, not on a card.
+            SetTextColor(hdc, CLR_TEXT);
+            SetBkColor(hdc, CLR_BG);
+            SetBkMode(hdc, TRANSPARENT);
+            return (LRESULT)g_brBg;
+        }
+        if (isStatus) {
+            // Target/field captions sit on the rounded white connection card.
+            SetTextColor(hdc, CLR_TEXT2);
+            SetBkColor(hdc, CLR_CARD);
+            SetBkMode(hdc, TRANSPARENT);
+            return (LRESULT)g_brCard;
         }
         SetTextColor(hdc, isAccent ? CLR_PRIMARY_TX : CLR_TEXT);
         SetBkColor(hdc, CLR_CARD);
@@ -1166,7 +1571,47 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
 
     case WM_COMMAND: {
+        if (g_closing) return 0;
         int id = LOWORD(wParam);
+
+        if (id == IDC_BTN_TARGET_ROWS && HIWORD(wParam) == BN_CLICKED) {
+            const int oldHeight = g_hIP;
+            g_hIP = oldHeight == TARGET_ROW_H ? TARGET_EXPANDED_H : TARGET_ROW_H;
+            const int delta = g_hIP - oldHeight;
+            // Shift the controls below the editor without changing input contents.
+            auto shift = [&](const std::vector<HWND>& controls) {
+                for (HWND child : controls) {
+                    RECT r;
+                    GetWindowRect(child, &r);
+                    MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&r), 2);
+                    SetWindowPos(child, nullptr, r.left, r.top + delta, 0, 0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            };
+            shift(g_connectionControls);
+            shift(g_cmdTabControls);
+            shift(g_scpTabControls);
+            shift(g_agentTabControls);
+            shift(g_ctrlTabControls);
+            g_yTab += delta;
+            g_yCmd += delta;
+            g_yScpLocal += delta;
+            g_yScpRemote += delta;
+            g_yAgentRow += delta;
+            SetWindowTextW(g_hTargetRows, g_hIP == TARGET_ROW_H
+                ? L"\u591a\u884c\u8f93\u5165" : L"\u6536\u8d77");
+            SendMessageW(hwnd, WM_SIZE, 0, 0);
+            if (g_hIP == TARGET_EXPANDED_H) SetFocus(g_hEditIP);
+            return 0;
+        }
+
+        // Owner-drawn checkbox keeps its own check state (BS_OWNERDRAW does
+        // not auto-toggle like BS_AUTOCHECKBOX).
+        if (id == IDC_CHK_LOOP && HIWORD(wParam) == BN_CLICKED) {
+            g_loopChecked = !g_loopChecked;
+            InvalidateRect(g_hChkLoop, nullptr, TRUE);
+            return 0;
+        }
 
         // --- Plugin button dispatch ---
         if (id >= PLUGIN_BTN_BASE && id < PLUGIN_BTN_BASE + (int)g_plugins.size()) {
@@ -1254,8 +1699,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 }
             }
 
-            SetWindowTextW(g_hEditOutput, L"");
-            SendMessage(g_hProgress, PBM_SETPOS, 0, 0);
+            ClearOutput();
 
             if (id == IDC_BTN_SCP_PUSH) {
                 WriteLog("SCP push: " + std::to_string(ips.size()) + " targets");
@@ -1297,8 +1741,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 return 0;
             }
 
-            SetWindowTextW(g_hEditOutput, L"");
-            SendMessage(g_hProgress, PBM_SETPOS, 0, 0);
+            ClearOutput();
             WriteLog("Agent deploy 1/3: stop old + dirs + firewall");
             AppendOutput("=== Agent \u90e8\u7f72 1/3: \u505c\u65e7\u8fdb\u7a0b + \u521b\u5efa\u76ee\u5f55 + \u9632\u706b\u5899\u653e\u884c ===\r\n");
             g_sshExecutor->executeNow(ips, username, password,
@@ -1445,8 +1888,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 target += (pos == std::string::npos) ? localPath : localPath.substr(pos + 1);
             }
 
-            SetWindowTextW(g_hEditOutput, L"");
-            SendMessage(g_hProgress, PBM_SETPOS, 0, 0);
+            ClearOutput();
             AppendOutput("=== \u4e0a\u4f20\u5e76\u8fd0\u884c 1/2: SFTP \u63a8\u9001 ===\r\n");
             g_sshExecutor->executeScpPush(ips, username, password, localPath, target);
             AppendOutput("=== \u4e0a\u4f20\u5e76\u8fd0\u884c 2/2: schtasks \u5728\u684c\u9762\u4f1a\u8bdd\u542f\u52a8 ===\r\n");
@@ -1468,7 +1910,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             std::string password = getEditText(g_hEditPassword);
             std::string command = getEditText(g_hEditCommand);
             int delay = std::atoi(getEditText(g_hEditDelay).c_str());
-            bool loopEnabled = (SendMessage(g_hChkLoop, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            bool loopEnabled = g_loopChecked;
             int loopInterval = std::atoi(getEditText(g_hEditLoopInt).c_str());
 
             if (username.empty()) {
@@ -1487,8 +1929,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
 
             // Clear output and reset progress
-            SetWindowTextW(g_hEditOutput, L"");
-            SendMessage(g_hProgress, PBM_SETPOS, 0, 0);
+            ClearOutput();
 
             if (loopEnabled) {
                 SetWindowTextW(g_hBtnExecute, L"\u505c\u6b62\u5faa\u73af");
@@ -1500,55 +1941,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
     }
 
-    case WM_UPDATE_OUTPUT: {
-        OutputData* pData = reinterpret_cast<OutputData*>(lParam);
-        if (pData && g_hEditOutput) {
-            std::wstring wtext = ToDisplayWide(pData->text);
-
-            // per-chunk color by leading marker
-            COLORREF color = CLR_TEXT;
-            const std::string& s = pData->text;
-            if (s.rfind("[+]", 0) == 0)      color = CLR_SUCCESS;
-            else if (s.rfind("[-]", 0) == 0) color = CLR_DANGER;
-            else if (s.rfind("===", 0) == 0) color = CLR_WARN;
-            else if (s.rfind("[\u56de\u6267]", 0) == 0) color = CLR_PRIMARY_TX;
-
-            LONG oldEnd = (LONG)GetWindowTextLengthW(g_hEditOutput);
-            CHARRANGE cr = { oldEnd, oldEnd };
-            SendMessageW(g_hEditOutput, EM_EXSETSEL, 0, (LPARAM)&cr);
-            CHARFORMATW cf = {};
-            cf.cbSize = sizeof(cf);
-            cf.dwMask = CFM_COLOR;
-            cf.crTextColor = color;
-            SendMessageW(g_hEditOutput, EM_SETCHARFORMAT, SCF_SELECTION, (LPARAM)&cf);
-
-            // EM_REPLACESEL needs non-readonly, temporarily clear the flag
-            DWORD style = (DWORD)GetWindowLongPtrW(g_hEditOutput, GWL_STYLE);
-            if (style & ES_READONLY) {
-                SetWindowLongPtrW(g_hEditOutput, GWL_STYLE, style & ~ES_READONLY);
-                SendMessageW(g_hEditOutput, EM_REPLACESEL, FALSE, (LPARAM)wtext.c_str());
-                SetWindowLongPtrW(g_hEditOutput, GWL_STYLE, style | ES_READONLY);
-            } else {
-                SendMessageW(g_hEditOutput, EM_REPLACESEL, FALSE, (LPARAM)wtext.c_str());
-            }
-
-            // Scroll to bottom
-            SendMessageW(g_hEditOutput, EM_EXSETSEL, 0, (LPARAM)&cr);
-            SendMessageW(g_hEditOutput, EM_SCROLLCARET, 0, 0);
-
-            delete pData;
+    case WM_TIMER:
+        if (wParam == UI_OUTPUT_TIMER) {
+            FlushOutputSlice();
+            if (g_closing && (!g_sshExecutor || g_sshExecutor->workerHasExited()))
+                SendMessageW(hwnd, WM_CLOSE, 0, 0);
+            return 0;
         }
-        return 0;
-    }
-
-    case WM_UPDATE_PROGRESS: {
-        int progress = (int)wParam;
-        SendMessage(g_hProgress, PBM_SETPOS, progress, 0);
-        if (progress >= 100) {
-            SetWindowTextW(g_hBtnExecute, L"\u5f00\u59cb\u6267\u884c");
-        }
-        return 0;
-    }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
 
     case WM_MCAST_REPLY: {
         McastReply* r = reinterpret_cast<McastReply*>(lParam);
@@ -1556,8 +1956,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             AgentListUpsert(r->ip, r->host, L"\u5728\u7ebf");
             std::string line = "[\u56de\u6267] " + r->ip + " " + r->host + " st=" + r->st +
                                " rc=" + std::to_string(r->rc) + " " + r->info + "\r\n";
-            OutputData* d = new OutputData{line};
-            SendMessageW(hwnd, WM_UPDATE_OUTPUT, 0, (LPARAM)d);
+            AppendOutput(std::move(line));
             delete r;
         }
         return 0;
@@ -1574,18 +1973,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             std::string st = "\u672c\u673a: " + g_localIp + "    \u5728\u7ebf: " + std::to_string(total);
             SetWindowTextW(g_hStatusL, ToDisplayWide(st).c_str());
         }
-        OutputData* d = new OutputData{"\u2014\u2014 \u56de\u6536\u5b8c\u6210: " + std::to_string(total) +
-                                       " \u53f0\u5e94\u7b54 \u2014\u2014\r\n"};
-        SendMessageW(hwnd, WM_UPDATE_OUTPUT, 0, (LPARAM)d);
+        AppendOutput("\u2014\u2014 \u56de\u6536\u5b8c\u6210: " + std::to_string(total) +
+                     " \u53f0\u5e94\u7b54 \u2014\u2014\r\n");
         if (off) {
-            for (const auto& ip : *off) AgentListUpsert(ip, "?", L"\u79bb\u7ebf");
+            for (const auto& ip : *off)
+                AgentListUpsert(ip, "?", L"\u672a\u6536\u5230\u56de\u6267");
             if (!off->empty()) {
-            std::string line = "\u2014\u2014 \u672a\u56de\u6267(\u5355\u64ad\u91cd\u53d1\u65e0\u6548): ";
-            for (size_t i = 0; i < off->size(); ++i)
-                line += (*off)[i] + (i + 1 < off->size() ? ", " : "");
-            line += " \u2014\u2014\r\n";
-            OutputData* d2 = new OutputData{line};
-            SendMessageW(hwnd, WM_UPDATE_OUTPUT, 0, (LPARAM)d2);
+                std::string line = "\u2014\u2014 \u672a\u6536\u5230\u56de\u6267: ";
+                for (size_t i = 0; i < off->size(); ++i)
+                    line += (*off)[i] + (i + 1 < off->size() ? ", " : "");
+                line += " \u2014\u2014\r\n";
+                AppendOutput(std::move(line));
             }
         }
         delete off;
@@ -1595,8 +1993,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_SELFPROTECT: {
         std::string* s = reinterpret_cast<std::string*>(lParam);
         if (s) {
-            OutputData* d = new OutputData{"=== \u542f\u52a8\u81ea\u9632\u62a4 ===\r\n" + *s};
-            SendMessageW(hwnd, WM_UPDATE_OUTPUT, 0, (LPARAM)d);
+            AppendOutput("=== \u542f\u52a8\u81ea\u9632\u62a4 ===\r\n" + *s);
             delete s;
         }
         return 0;
@@ -1604,25 +2001,33 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
     case WM_GETMINMAXINFO: {
         LPMINMAXINFO mmi = (LPMINMAXINFO)lParam;
-        mmi->ptMinTrackSize.x = 720;
-        mmi->ptMinTrackSize.y = 620;
+        mmi->ptMinTrackSize.x = MAIN_WIDTH;
+        mmi->ptMinTrackSize.y = MAIN_HEIGHT;
         return 0;
     }
 
     case WM_SIZE: {
+        if (wParam == SIZE_MINIMIZED || !g_hEditOutput) return 0;
         RECT cr;
         GetClientRect(hwnd, &cr);
         int clientW = cr.right - cr.left;
         int clientH = cr.bottom - cr.top;
         const int M = LAYOUT_MARGIN;
-        int W = (std::max)(100, clientW - 2 * M);
+        int W = (std::max)(UI(100), clientW - 2 * M);
 
-        if (g_hEditIP)
-            SetWindowPos(g_hEditIP, nullptr, M, g_yIP, W, g_hIP, SWP_NOZORDER);
+        SetWindowPos(g_hEditIP, nullptr, M + TARGET_LABEL_W, g_yIP,
+                     W - TARGET_LABEL_W - TARGET_BUTTON_W - UI(8), g_hIP, SWP_NOZORDER);
+        SetWindowPos(g_hTargetRows, nullptr, M + W - TARGET_BUTTON_W, g_yIP,
+                     TARGET_BUTTON_W, TARGET_ROW_H, SWP_NOZORDER);
+        const int tab = (std::max)(0, (int)TabCtrl_GetCurSel(g_hTab));
+        const int tabHeight = g_tabHeights[tab];
 
         if (g_hTab) {
-            SetWindowPos(g_hTab, nullptr, M, g_yTab, W, 270, SWP_NOZORDER);
-            TabCtrl_SetItemSize(g_hTab, (W - 6) / 4, 28);
+            SetWindowPos(g_hTab, nullptr, M, g_yTab, W, tabHeight, SWP_NOZORDER);
+            TabCtrl_SetItemSize(g_hTab, (W - UI(8)) / 4, UI(28));
+            // Rounded card silhouette for the tab page panel.
+            SetWindowRgn(g_hTab, CreateRoundRectRgn(0, 0, W + 1, tabHeight + 1,
+                                                    UI(16), UI(16)), TRUE);
 
             // Recompute tab content area after horizontal resize.
             RECT tcRc;
@@ -1632,72 +2037,86 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             int cw = tcRc.right - tcRc.left;
 
             if (g_hEditCommand)
-                SetWindowPos(g_hEditCommand, nullptr, cx, g_yCmd, cw - 118, g_hCmd, SWP_NOZORDER);
+                SetWindowPos(g_hEditCommand, nullptr, cx, g_yCmd, cw - UI(118), g_hCmd, SWP_NOZORDER);
             if (g_hBtnExecute)
-                SetWindowPos(g_hBtnExecute, nullptr, cx + cw - 110, g_yCmd, 110, g_hCmd, SWP_NOZORDER);
+                SetWindowPos(g_hBtnExecute, nullptr, cx + cw - UI(110), g_yCmd, UI(110), g_hCmd, SWP_NOZORDER);
 
             if (g_hEditScpLocal)
-                SetWindowPos(g_hEditScpLocal, nullptr, cx, g_yScpLocal, cw - 98, LAYOUT_INPUT_H, SWP_NOZORDER);
+                SetWindowPos(g_hEditScpLocal, nullptr, cx, g_yScpLocal, cw - UI(98), LAYOUT_INPUT_H, SWP_NOZORDER);
             if (g_hBtnScpBrowse)
-                SetWindowPos(g_hBtnScpBrowse, nullptr, cx + cw - 90, g_yScpLocal, 90, LAYOUT_INPUT_H, SWP_NOZORDER);
+                SetWindowPos(g_hBtnScpBrowse, nullptr, cx + cw - UI(90), g_yScpLocal, UI(90), LAYOUT_INPUT_H, SWP_NOZORDER);
             if (g_hEditScpRemote)
-                SetWindowPos(g_hEditScpRemote, nullptr, cx, g_yScpRemote, cw - 310, LAYOUT_INPUT_H, SWP_NOZORDER);
+                SetWindowPos(g_hEditScpRemote, nullptr, cx, g_yScpRemote, cw - UI(310), LAYOUT_INPUT_H, SWP_NOZORDER);
             if (g_hBtnScpPush)
-                SetWindowPos(g_hBtnScpPush, nullptr, cx + cw - 306, g_yScpRemote, 90, LAYOUT_INPUT_H, SWP_NOZORDER);
+                SetWindowPos(g_hBtnScpPush, nullptr, cx + cw - UI(306), g_yScpRemote, UI(90), LAYOUT_INPUT_H, SWP_NOZORDER);
             if (g_hBtnScpPull)
-                SetWindowPos(g_hBtnScpPull, nullptr, cx + cw - 206, g_yScpRemote, 90, LAYOUT_INPUT_H, SWP_NOZORDER);
+                SetWindowPos(g_hBtnScpPull, nullptr, cx + cw - UI(206), g_yScpRemote, UI(90), LAYOUT_INPUT_H, SWP_NOZORDER);
             if (g_hBtnScpRun)
-                SetWindowPos(g_hBtnScpRun, nullptr, cx + cw - 106, g_yScpRemote, 100, LAYOUT_INPUT_H, SWP_NOZORDER);
+                SetWindowPos(g_hBtnScpRun, nullptr, cx + cw - UI(106), g_yScpRemote, UI(100), LAYOUT_INPUT_H, SWP_NOZORDER);
 
             if (g_hCmbAgentAction)
-                SetWindowPos(g_hCmbAgentAction, nullptr, cx + 46, g_yAgentRow + 50, 150, 300, SWP_NOZORDER);
+                SetWindowPos(g_hCmbAgentAction, nullptr, cx + UI(46), g_yAgentRow + UI(50), UI(150), UI(300), SWP_NOZORDER);
             if (g_hEditAgentParam)
-                SetWindowPos(g_hEditAgentParam, nullptr, cx + 250, g_yAgentRow + 50, cw - 332, LAYOUT_INPUT_H, SWP_NOZORDER);
+                SetWindowPos(g_hEditAgentParam, nullptr, cx + UI(250), g_yAgentRow + UI(50), cw - UI(332), LAYOUT_INPUT_H, SWP_NOZORDER);
             if (g_hBtnAgentSend)
-                SetWindowPos(g_hBtnAgentSend, nullptr, cx + cw - 74, g_yAgentRow + 50, 74, LAYOUT_INPUT_H, SWP_NOZORDER);
+                SetWindowPos(g_hBtnAgentSend, nullptr, cx + cw - UI(74), g_yAgentRow + UI(50), UI(74), LAYOUT_INPUT_H, SWP_NOZORDER);
 
             // 管控 Tab：文字参数 + 5x2 恐吓按钮 + 台账
             if (g_hEditCtrlText)
-                SetWindowPos(g_hEditCtrlText, nullptr, cx + 46, g_yAgentRow, cw - 46, LAYOUT_INPUT_H, SWP_NOZORDER);
+                SetWindowPos(g_hEditCtrlText, nullptr, cx + UI(46), g_yAgentRow, cw - UI(46), LAYOUT_INPUT_H, SWP_NOZORDER);
             {
-                int bw = (cw - 4 * 8) / 5;
+                int bw = (cw - 4 * UI(8)) / 5;
                 for (int i = 0; i < 9; ++i) {
                     if (!g_hBtnCtrl[i]) continue;
                     int row = i / 5, col = i % 5;
-                    SetWindowPos(g_hBtnCtrl[i], nullptr, cx + col * (bw + 8),
-                                 g_yAgentRow + 40 + row * 38, bw, 32, SWP_NOZORDER);
+                    SetWindowPos(g_hBtnCtrl[i], nullptr, cx + col * (bw + UI(8)),
+                                 g_yAgentRow + UI(36) + row * UI(34), bw, UI(30), SWP_NOZORDER);
                 }
             }
             if (g_hAgentList) {
-                SetWindowPos(g_hAgentList, nullptr, cx, g_yAgentRow + 138, cw, 104, SWP_NOZORDER);
+                SetWindowPos(g_hAgentList, nullptr, cx, g_yAgentRow + UI(124), cw, CTRL_LIST_H, SWP_NOZORDER);
                 SendMessageW(g_hAgentList, LVM_SETCOLUMNWIDTH, 1,
-                             MAKELPARAM((std::max)(60, cw - 240), 0));
+                             MAKELPARAM((std::max)(UI(60), cw - UI(240)), 0));
+                SendMessageW(g_hAgentList, LVM_SETCOLUMNWIDTH, 2,
+                             MAKELPARAM(UI(90), 0));
+                SetWindowRgn(g_hAgentList, CreateRoundRectRgn(0, 0, cw + 1, CTRL_LIST_H + 1,
+                                                              UI(12), UI(12)), TRUE);
             }
         }
 
-        if (g_hProgress)
-            SetWindowPos(g_hProgress, nullptr, M, g_yProg, W, 8, SWP_NOZORDER);
-
-        if (g_hEditOutput) {
-            int outH = (std::max)(120, clientH - g_yOutput - 36);
-            SetWindowPos(g_hEditOutput, nullptr, M, g_yOutput, W, outH, SWP_NOZORDER);
+        const int labelY = g_yTab + tabHeight + UI(8);
+        const int outputY = labelY + UI(24);
+        const int footerY = clientH - UI(28);
+        const int outH = (std::max)(0, footerY - outputY - UI(4));
+        SetWindowPos(g_hOutputLabel, nullptr, M, labelY, UI(120), UI(20), SWP_NOZORDER);
+        SetWindowPos(g_hEditOutput, nullptr, M, outputY, W, outH, SWP_NOZORDER);
+        if (g_hEditOutput && outH > 0) {
+            SetWindowRgn(g_hEditOutput, CreateRoundRectRgn(0, 0, W + 1, outH + 1,
+                                                           UI(16), UI(16)), TRUE);
         }
-
-        if (g_hStatusL)
-            SetWindowPos(g_hStatusL, nullptr, M, clientH - 26, clientW / 2 - M, 22, SWP_NOZORDER);
-        if (g_hStatusR)
-            SetWindowPos(g_hStatusR, nullptr, clientW / 2, clientH - 26,
-                         clientW - clientW / 2 - M, 22, SWP_NOZORDER);
+        SetWindowPos(g_hStatusL, nullptr, M, footerY + UI(4), W - UI(136), UI(20), SWP_NOZORDER);
+        SetWindowPos(g_hProgress, nullptr, M + W - UI(120), footerY + UI(10), UI(120), UI(8), SWP_NOZORDER);
+        if (g_hProgress) {
+            SetWindowRgn(g_hProgress, CreateRoundRectRgn(0, 0, UI(120) + 1, UI(8) + 1,
+                                                         UI(8), UI(8)), TRUE);
+            InvalidateRect(g_hProgress, nullptr, TRUE);
+        }
+        InvalidateRect(hwnd, nullptr, TRUE);
 
         return 0;
     }
 
     case WM_CLOSE: {
-        // Graceful shutdown: stop background operations first
-        WriteLog("WM_CLOSE received, stopping background operations");
-        if (g_sshExecutor) {
-            g_sshExecutor->stopLoop();
+        if (!g_closing) {
+            g_closing = true;
+            if (g_sshExecutor) g_sshExecutor->stopLoop();
         }
+        if (g_sshExecutor && !g_sshExecutor->workerHasExited()) {
+            // Keep pumping UI messages while an existing SSH task winds down.
+            SetWindowTextW(g_hStatusL, L"\u6b63\u5728\u5173\u95ed\uff0c\u7b49\u5f85 SSH \u4efb\u52a1\u505c\u6b62\u2026");
+            return 0;
+        }
+        WriteLog("WM_CLOSE received, stopping background operations");
         if (g_vncProxy) {
             g_vncProxy->stopAllProxies();
         }
@@ -1707,6 +2126,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
 
     case WM_DESTROY: {
+        KillTimer(hwnd, UI_OUTPUT_TIMER);
         WriteLog("Window destroyed");
         // Background operations already stopped in WM_CLOSE
         g_sshExecutor.reset();
@@ -1714,8 +2134,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_httpServer.reset();
         g_vncWindows.clear();
         g_mcast.stop();
+        g_uiOutput.clear();
 
-        for (auto f : {g_fontNormal, g_fontBold, g_fontMono, g_fontTitle, g_fontSmall})
+        for (auto f : {g_fontNormal, g_fontBold, g_fontMono, g_fontSmall, g_fontTitle})
             if (f) DeleteObject(f);
         for (auto b : {g_brBg, g_brCard, g_brInput, g_brBtn})
             if (b) DeleteObject(b);
@@ -1809,31 +2230,30 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
 
         // Create main window first (needed for callback)
         const wchar_t CLASS_NAME[] = L"SeewoKillerV3Main";
-        WNDCLASSW wc = {};
+        // Brand icon: res/app.rc embeds res/app.ico as resource ID 101 (IDI_APP_ICON).
+        // Load DPI-appropriate big/small variants for title bar, Alt+Tab and taskbar.
+        HICON hIconBig = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+        HICON hIconSmall = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+        if (!hIconBig) hIconBig = LoadIconW(hInst, MAKEINTRESOURCEW(101));
+        if (!hIconSmall) hIconSmall = LoadIconW(hInst, MAKEINTRESOURCEW(101));
+        WNDCLASSEXW wc = {};
+        wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = WndProc;
         wc.hInstance = hInst;
         wc.lpszClassName = CLASS_NAME;
         wc.hbrBackground = CreateSolidBrush(CLR_BG);
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);  // Use default icon
+        wc.hIcon = hIconBig ? hIconBig : LoadIcon(nullptr, IDI_APPLICATION);
+        wc.hIconSm = hIconSmall ? hIconSmall : nullptr;
         wc.style = CS_HREDRAW | CS_VREDRAW;
-        RegisterClassW(&wc);
+        RegisterClassExW(&wc);
 
-        // Estimate client height so the window fits the whole layout. Mirrors
-        // WM_CREATE geometry; the flexible output area absorbs any small error.
         {
-            int h = 52;                                          // below title
-            h += 24 + 8 + 90 + LAYOUT_SECTION_GAP;               // 目标主机
-            h += 24 + LAYOUT_INPUT_H + LAYOUT_SECTION_GAP;       // 连接配置
-            h += 270 + LAYOUT_SECTION_GAP;                       // 命令/传输/Agent Tab 控件
-            h += 8 + 10;                                         // progress + gap
-            h += 24 + 180;                                       // 执行输出 label + output
-            h += 26;                                             // status bar
-            int clientH = h + 12;
-            int winH = clientH + 46;                             // title bar + borders
-            g_hMainWnd = CreateWindowExW(0, CLASS_NAME, L"Seewo Killer",
+            g_hMainWnd = CreateWindowExW(0, CLASS_NAME, L"SeewoKiller-pro",
                 WS_OVERLAPPEDWINDOW | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME,
-                CW_USEDEFAULT, CW_USEDEFAULT, 760, winH,
+                CW_USEDEFAULT, CW_USEDEFAULT, MAIN_WIDTH, MAIN_HEIGHT,
                 nullptr, nullptr, hInst, nullptr);
         }
 
@@ -1843,6 +2263,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
             return 1;
         }
 
+        // Explicitly bind both icon sizes to the window instance as well, so the
+        // title-bar corner and taskbar always show the marmot app.ico.
+        if (hIconBig) SendMessageW(g_hMainWnd, WM_SETICON, ICON_BIG, (LPARAM)hIconBig);
+        if (hIconSmall) SendMessageW(g_hMainWnd, WM_SETICON, ICON_SMALL, (LPARAM)hIconSmall);
+
         ShowWindow(g_hMainWnd, nCmdShow);
         UpdateWindow(g_hMainWnd);
         WriteLog("Window created, hwnd=" + std::to_string((uintptr_t)g_hMainWnd));
@@ -1850,11 +2275,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         // Init SSH executor - now g_hMainWnd is valid
         g_sshExecutor = std::make_unique<BatchSSHExecutor>();
         g_sshExecutor->setOutputCallback([](const std::string& text) {
-            OutputData* pData = new OutputData{ text };
-            PostMessage(g_hMainWnd, WM_UPDATE_OUTPUT, 0, (LPARAM)pData);
+            AppendOutput(text);
         });
         g_sshExecutor->setProgressCallback([](const ProgressInfo& prog) {
-            PostMessage(g_hMainWnd, WM_UPDATE_PROGRESS, (WPARAM)prog.percent, 0);
+            g_uiOutput.setProgress(prog.percent);
         });
 
         // Multicast controller + startup self-protection (runs elevated)

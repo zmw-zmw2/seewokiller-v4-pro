@@ -16,12 +16,18 @@
 #include <mutex>
 #include <thread>
 
+// Reporting only: categories do not change the success flag or retry decisions.
+enum class SSHFailure {
+    Other, Connection, Timeout, Authentication, Command, Transfer, Permission, LocalFile, Count
+};
+
 // SSH result for a single connection
 struct SSHResult {
     std::string ip;
     bool success = false;
     std::string output;
     std::string error;
+    SSHFailure failure = SSHFailure::Other;
 };
 
 // Progress info
@@ -96,6 +102,11 @@ public:
     void setCompleteCallback(CompleteCallback cb) { m_completeCb = cb; }
 
     bool isRunning() const { return m_running.load(); }
+    // UI-thread check: unlike isRunning(), this also covers the thread's final cleanup.
+    bool workerHasExited() {
+        return !m_workerThread.joinable() ||
+               WaitForSingleObject(m_workerThread.native_handle(), 0) == WAIT_OBJECT_0;
+    }
 
 private:
     void batchExecute(const std::vector<std::string>& ipList,

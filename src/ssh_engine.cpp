@@ -2,6 +2,8 @@
 #include <libssh/libssh.h>
 #include <libssh/sftp.h>
 #include <libssh/server.h>   // for ssh_scp typedef on some libssh builds
+#include <array>
+#include <cctype>
 #include <sstream>
 #include <algorithm>
 #include <numeric>
@@ -36,15 +38,24 @@ static void WriteLog(const std::string& message) {
     OutputDebugStringA(("SeewoKiller: " + message + "\n").c_str());
 }
 
-// Open and authenticate an SSH session to one host. Returns the live session
-// (caller disconnects/frees on failure or when done). On failure sets *errOut.
+// libssh exposes a generic connection error; only classify explicit timeout text.
+static SSHFailure connectionFailure(const std::string& message) {
+    std::string lower = message;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return lower.find("timeout") != std::string::npos ||
+           lower.find("timed out") != std::string::npos
+        ? SSHFailure::Timeout : SSHFailure::Connection;
+}
+
+// Open and authenticate an SSH session. On failure, retain the error and stage.
 static ssh_session openSession(const std::string& ip,
                                const std::string& username,
                                const std::string& password,
-                               std::string* errOut) {
+                               SSHResult& result) {
     ssh_session session = ssh_new();
     if (!session) {
-        if (errOut) *errOut = "Failed to create SSH session";
+        result.error = "Failed to create SSH session";
         return nullptr;
     }
 
@@ -58,13 +69,15 @@ static ssh_session openSession(const std::string& ip,
     ssh_options_set(session, SSH_OPTIONS_PORT, &port);
 
     if (ssh_connect(session) != SSH_OK) {
-        if (errOut) *errOut = "SSH connection failed: " + std::string(ssh_get_error(session));
+        result.error = "SSH connection failed: " + std::string(ssh_get_error(session));
+        result.failure = connectionFailure(result.error);
         ssh_free(session);
         return nullptr;
     }
 
     if (ssh_userauth_password(session, nullptr, password.c_str()) != SSH_AUTH_SUCCESS) {
-        if (errOut) *errOut = "Authentication failed: " + std::string(ssh_get_error(session));
+        result.error = "Authentication failed: " + std::string(ssh_get_error(session));
+        result.failure = SSHFailure::Authentication;
         ssh_disconnect(session);
         ssh_free(session);
         return nullptr;
@@ -167,15 +180,14 @@ SSHResult SSHConnect(const std::string& ip, const std::string& username,
     result.success = false;
 
     try {
-        std::string err;
-        ssh_session session = openSession(ip, username, password, &err);
+        ssh_session session = openSession(ip, username, password, result);
         if (!session) {
-            result.error = err;
-            WriteLog("SSH connect failed for " + ip + ": " + err);
+            WriteLog("SSH connect failed for " + ip + ": " + result.error);
             return result;
         }
 
         // Create channel to execute command
+        result.failure = SSHFailure::Command;
         ssh_channel channel = ssh_channel_new(session);
         if (!channel) {
             result.error = "Failed to create channel";
@@ -278,6 +290,11 @@ static std::string toPosixPath(const std::string& path) {
 
 // ==================== SFTP file transfer (UI still calls it SCP) ====================
 
+static SSHFailure transferFailure(sftp_session session) {
+    return sftp_get_error(session) == SSH_FX_PERMISSION_DENIED
+        ? SSHFailure::Permission : SSHFailure::Transfer;
+}
+
 static std::string joinRemotePath(const std::string& dir, const std::string& name) {
     if (dir.empty()) return name;
     if (dir.back() == '/' || dir.back() == '\\') return dir + name;
@@ -293,6 +310,7 @@ SSHResult SCPPush(const std::string& ip, const std::string& username,
     // Read local file fully into memory (expected: small scripts/configs)
     std::ifstream file(localPath, std::ios::binary);
     if (!file.is_open()) {
+        result.failure = SSHFailure::LocalFile;
         result.error = "Cannot open local file: " + localPath;
         return result;
     }
@@ -300,13 +318,10 @@ SSHResult SCPPush(const std::string& ip, const std::string& username,
                          std::istreambuf_iterator<char>());
 
     try {
-        std::string err;
-        ssh_session session = openSession(ip, username, password, &err);
-        if (!session) {
-            result.error = err;
-            return result;
-        }
+        ssh_session session = openSession(ip, username, password, result);
+        if (!session) return result;
 
+        result.failure = SSHFailure::Transfer;
         sftp_session sftp = sftp_new(session);
         if (!sftp) {
             result.error = "sftp_new failed: " + std::string(ssh_get_error(session));
@@ -329,6 +344,7 @@ SSHResult SCPPush(const std::string& ip, const std::string& username,
                                 O_WRONLY | O_CREAT | O_TRUNC,
                                 0644);
         if (!f) {
+            result.failure = transferFailure(sftp);
             result.error = "sftp_open failed: " + std::string(ssh_get_error(session));
             sftp_free(sftp); ssh_disconnect(session); ssh_free(session);
             return result;
@@ -339,6 +355,7 @@ SSHResult SCPPush(const std::string& ip, const std::string& username,
             size_t chunk = (std::min)(size_t{65536}, content.size() - off);
             auto written = sftp_write(f, content.data() + off, chunk);
             if (written < 0 || static_cast<size_t>(written) != chunk) {
+                if (written < 0) result.failure = transferFailure(sftp);
                 result.error = "sftp_write failed: " + std::string(ssh_get_error(session));
                 sftp_close(f); sftp_free(sftp); ssh_disconnect(session); ssh_free(session);
                 return result;
@@ -372,13 +389,10 @@ SSHResult SCPPull(const std::string& ip, const std::string& username,
     result.ip = ip;
 
     try {
-        std::string err;
-        ssh_session session = openSession(ip, username, password, &err);
-        if (!session) {
-            result.error = err;
-            return result;
-        }
+        ssh_session session = openSession(ip, username, password, result);
+        if (!session) return result;
 
+        result.failure = SSHFailure::Transfer;
         sftp_session sftp = sftp_new(session);
         if (!sftp) {
             result.error = "sftp_new failed: " + std::string(ssh_get_error(session));
@@ -393,6 +407,7 @@ SSHResult SCPPull(const std::string& ip, const std::string& username,
 
         sftp_file f = sftp_open(sftp, remotePath.c_str(), O_RDONLY, 0);
         if (!f) {
+            result.failure = transferFailure(sftp);
             result.error = "sftp_open failed: " + std::string(ssh_get_error(session));
             sftp_free(sftp); ssh_disconnect(session); ssh_free(session);
             return result;
@@ -415,6 +430,7 @@ SSHResult SCPPull(const std::string& ip, const std::string& username,
             rc = sftp_read(f, buf, sizeof(buf));
         }
         if (rc < 0) {
+            result.failure = transferFailure(sftp);
             result.error = "sftp_read failed: " + std::string(ssh_get_error(session));
             sftp_close(f); sftp_free(sftp); ssh_disconnect(session); ssh_free(session);
             return result;
@@ -437,6 +453,7 @@ SSHResult SCPPull(const std::string& ip, const std::string& username,
 
         std::ofstream out(destPath, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) {
+            result.failure = SSHFailure::LocalFile;
             result.error = "Cannot write local file: " + destPath;
             return result;
         }
@@ -458,6 +475,34 @@ SSHResult SCPPull(const std::string& ip, const std::string& username,
 }
 
 // ==================== BatchSSHExecutor ====================
+
+static const char* failureLabel(SSHFailure failure) {
+    switch (failure) {
+    case SSHFailure::Connection:     return "连接失败";
+    case SSHFailure::Timeout:        return "连接超时";
+    case SSHFailure::Authentication: return "认证失败";
+    case SSHFailure::Command:        return "命令执行失败";
+    case SSHFailure::Transfer:       return "文件传输失败";
+    case SSHFailure::Permission:     return "权限不足";
+    case SSHFailure::LocalFile:      return "本地文件错误";
+    default:                        return "其他错误";
+    }
+}
+
+using FailureCounts = std::array<int, static_cast<size_t>(SSHFailure::Count)>;
+
+static std::string formatBatchSummary(int total, int success, const FailureCounts& failures) {
+    std::string line = "=== 汇总：成功 " + std::to_string(success);
+    int attempted = success;
+    for (size_t i = 0; i < failures.size(); ++i) {
+        if (failures[i] == 0) continue;
+        attempted += failures[i];
+        line += " | " + std::string(failureLabel(static_cast<SSHFailure>(i))) +
+                " " + std::to_string(failures[i]);
+    }
+    if (attempted < total) line += " | 未尝试 " + std::to_string(total - attempted);
+    return line + " | 总计 " + std::to_string(total) + " ===\r\n";
+}
 
 BatchSSHExecutor::BatchSSHExecutor() = default;
 BatchSSHExecutor::~BatchSSHExecutor() {
@@ -560,9 +605,9 @@ void BatchSSHExecutor::runConcurrent(
     ProgressInfo prog{0, total, 0};
     if (m_progressCb) m_progressCb(prog);
 
-    std::atomic<int> successCount{0};
-    std::atomic<int> failedCount{0};
-    std::atomic<int> completed{0};
+    int successCount = 0;
+    int failedCount = 0;
+    FailureCounts failures{};
     std::atomic<bool> found{false};          // for pull: stop-on-first-success
     std::mutex cbMutex;
     std::mutex indexMutex;
@@ -584,27 +629,28 @@ void BatchSSHExecutor::runConcurrent(
             if (stopOnFirstSuccess && found.load()) break;
 
             auto res = taskFn(ip, username, password);
+            if (res.success && stopOnFirstSuccess) found.store(true);
 
-            int cur = ++completed;
-            int pct = total ? (int)((cur * 100) / total) : 100;
-            prog.current = cur;
-            prog.percent = pct;
-            if (m_progressCb) m_progressCb(prog);
-
+            // Update counts together with the corresponding progress and log event.
+            std::lock_guard<std::mutex> lock(cbMutex);
             std::string line;
             if (res.success) {
                 successCount++;
-                if (stopOnFirstSuccess) found.store(true);
-                line = "[+] [" + ip + "] Success\r\n";
-                if (!res.output.empty()) line += "   " + res.output + "\r\n";
+                line = "[+] [" + ip + "] 成功\r\n";
             } else {
                 failedCount++;
-                line = "[-] [" + ip + "] Failed: " + res.error + "\r\n";
+                ++failures[static_cast<size_t>(res.failure)];
+                line = "[-] [" + ip + "] " + failureLabel(res.failure);
+                if (!res.error.empty()) line += ": " + res.error;
+                line += "\r\n";
             }
-            {
-                std::lock_guard<std::mutex> lock(cbMutex);
-                if (m_outputCb) m_outputCb(line);
-            }
+            if (!res.output.empty()) line += "   " + res.output + "\r\n";
+            if (res.success && !res.error.empty()) line += "   stderr: " + res.error + "\r\n";
+
+            prog.current = successCount + failedCount;
+            prog.percent = static_cast<int>(100LL * prog.current / total);
+            if (m_progressCb) m_progressCb(prog);
+            if (m_outputCb) m_outputCb(line);
         }
     };
 
@@ -614,15 +660,11 @@ void BatchSSHExecutor::runConcurrent(
     for (int i = 0; i < numWorkers; ++i) threads.emplace_back(worker);
     for (auto& t : threads) if (t.joinable()) t.join();
 
-    std::string summary = "\r\n================================\r\n";
-    summary += "Done! Success: " + std::to_string(successCount.load()) +
-               " | Failed: " + std::to_string(failedCount.load()) +
-               " | Total: " + std::to_string(total) + "\r\n";
-    if (m_outputCb) m_outputCb(summary);
+    if (m_outputCb) m_outputCb(formatBatchSummary(total, successCount, failures));
 
     prog.percent = 100;
     if (m_progressCb) m_progressCb(prog);
-    if (m_completeCb) m_completeCb(total, successCount.load(), failedCount.load());
+    if (m_completeCb) m_completeCb(total, successCount, failedCount);
 }
 
 void BatchSSHExecutor::executeScpPush(const std::vector<std::string>& ipList,

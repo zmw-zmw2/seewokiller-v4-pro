@@ -1,10 +1,10 @@
-; SeewoKiller v3 - Inno Setup Installer Script
+; SeewoKiller-pro 4 - Inno Setup Installer Script
 ; Compatible with Inno Setup 5 and 6
 ; Usage: Open in Inno Setup IDE and click Build
 ; All paths are relative to this file, so the script works from any location.
 
-#define MyAppName "SeewoKiller"
-#define MyAppVersion "4.0.0"
+#define MyAppName "SeewoKiller-pro"
+#define MyAppVersion "4.0"
 #define MyAppPublisher "SeewoKiller"
 #define MyAppExeName "SeewoKiller.exe"
 
@@ -18,7 +18,7 @@ DefaultDirName={userpf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 OutputDir=installer
-OutputBaseFilename=SeewoKiller-v4-debug3-Setup
+OutputBaseFilename=SeewoKiller-pro-Setup
 SetupIconFile=res\app.ico
 LicenseFile=LICENSE.rtf
 Compression=lzma2/ultra64
